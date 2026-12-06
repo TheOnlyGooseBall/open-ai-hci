@@ -14,6 +14,11 @@ Thresholds reproduce the prototype exactly:
 
 New in v0.2.0: a thumb + middle-finger pinch triggers a right click, and holding an open palm
 (or a fist) for ``HandConfig.pause_hold_s`` seconds pauses / resumes cursor control.
+
+New in v0.3.0 (opt-in, ``HandConfig.two_hand_enabled``): per-hand pinch events
+(``left_hand_pinch_*`` / ``right_hand_pinch_*``), a two-hand pinch **zoom** (move the pinched hands
+apart / together: ``zoom`` events, which the mouse action turns into Ctrl + mouse wheel) and a **two-fist
+pause override** (close both hands: control pauses / resumes at once, no 1 s hold).
 """
 from __future__ import annotations
 
@@ -35,6 +40,8 @@ __all__ = [
     "is_open_palm",
     "is_fist",
     "HoldToggle",
+    "ZoomTracker",
+    "ConfirmToggle",
     "ScrollTracker",
     "GestureRulesProcessor",
 ]
@@ -44,6 +51,12 @@ __all__ = [
 def pinch_distance(a: tuple[float, float], b: tuple[float, float]) -> float:
     """Euclidean distance between two points (same expression as the prototype)."""
     return (((a[0] - b[0]) ** 2) + ((a[1] - b[1]) ** 2)) ** 0.5
+
+
+def _pinch_midpoint(hand: HandData) -> tuple[float, float]:
+    """Midpoint (frame px) between a hand's thumb tip and index tip."""
+    (ix, iy), (tx, ty) = hand.index_tip, hand.thumb_tip
+    return (ix + tx) / 2.0, (iy + ty) / 2.0
 
 
 def is_pinch(distance: float, threshold: float = 45.0, currently_pinching: bool = False, release_margin: float = 0.0) -> bool:
@@ -208,6 +221,65 @@ class HoldToggle:
         return False, progress
 
 
+class ZoomTracker:
+    """Turns the changing distance between two pinching hands into zoom steps.
+
+    ``start(d)`` fixes the baseline; every ``update(d)`` returns ``(scale, steps)`` where ``scale = d / d0`` and
+    ``steps`` is the whole number of ``px_per_step`` increments travelled since the last call (positive = hands
+    moving apart = zoom in). Fractions accumulate, so slow motion still zooms eventually.
+    """
+
+    def __init__(self, px_per_step: float = 60.0) -> None:
+        self.px_per_step = px_per_step
+        self.reset()
+
+    def reset(self) -> None:
+        self._base = 0.0
+        self._last = 0.0
+        self._acc = 0.0
+
+    def start(self, distance: float) -> None:
+        self._base = self._last = max(distance, 1e-6)
+        self._acc = 0.0
+
+    def update(self, distance: float) -> tuple[float, int]:
+        self._acc += (distance - self._last) / self.px_per_step
+        self._last = distance
+        steps = int(self._acc)  # truncates toward zero
+        self._acc -= steps
+        return distance / self._base, steps
+
+
+class ConfirmToggle:
+    """Fires once after a condition held for ``frames`` consecutive updates, then latches until it stops.
+
+    The immediate cousin of :class:`HoldToggle` (frames instead of seconds): used by the two-fist pause override.
+    """
+
+    def __init__(self, frames: int = 2) -> None:
+        self.frames = frames
+        self.reset()
+
+    def reset(self) -> None:
+        self._count = 0
+        self._latched = False
+
+    def update(self, active: bool) -> bool:
+        if not active:
+            self.reset()
+            return False
+        self._count += 1
+        if self._latched or self._count < self.frames:
+            return False
+        self._latched = True
+        return True
+
+    @property
+    def held(self) -> bool:
+        """``True`` while the condition is currently being held (fired or not)."""
+        return self._count > 0
+
+
 class ScrollTracker:
     """Converts vertical finger travel into whole mouse-wheel clicks.
 
@@ -251,7 +323,12 @@ class GestureRulesProcessor(BaseProcessor):
       more than ``HandConfig.drag_threshold_px`` screen pixels;
     * ``scroll_start`` / ``scroll`` / ``scroll_end``: two-finger pose, if ``HandConfig.scroll_enabled``;
     * ``head_flick`` (+ ``_left`` / ``_right``): sharp nose flick, only if ``FaceConfig.flick_enabled``;
-    * ``blink``: if ``FaceConfig.enable_blink``.
+    * ``blink``: if ``FaceConfig.enable_blink``;
+    * (v0.3, ``two_hand_enabled`` or ``max_hands >= 2``) ``left_hand_pinch_start/_end`` and
+      ``right_hand_pinch_start/_end`` (``hand``, ``x``, ``y``, ``distance``; ``left_pinch_*`` is an alias of the
+      left-hand pair) for each tracked hand, whichever hand drives the cursor;
+    * (v0.3, ``two_hand_enabled``) ``zoom_start`` / ``zoom`` / ``zoom_in`` / ``zoom_out`` / ``zoom_end`` while both
+      hands pinch, and ``control_paused`` / ``control_resumed`` (``via="two_fists"``) when both hands close.
 
     It also sets ``ctx.pinch_status`` (``"HOLDING CLICK"``, ``"RIGHT CLICK"``, ``"OPEN"``, ``"PAUSED"`` or
     ``"NO HAND DETECTED"``), ``ctx.pinch_distance``, ``ctx.scroll_mode``, ``ctx.paused`` and
@@ -273,6 +350,10 @@ class GestureRulesProcessor(BaseProcessor):
         self._last_right_click = -math.inf
         self._last_xy: tuple[float, float] | None = None
         self._ai_label: str | None = None
+        self._hand_pinching: dict[str, bool] = {}
+        self._zooming = False
+        self._two_fist_held = False
+        self._pinch_since: float | None = None
         self._build()
 
     @property
@@ -324,11 +405,14 @@ class GestureRulesProcessor(BaseProcessor):
         self._blink = BlinkDetector(f.blink_ear_threshold, f.blink_min_frames, f.blink_max_frames)
         self._scroll = ScrollTracker(h.scroll_pixels_per_click)
         self._pause_toggle = HoldToggle(h.pause_hold_s)
+        self._zoom = ZoomTracker(h.zoom_px_per_step)
+        self._two_fists = ConfirmToggle(h.two_fist_confirm_frames)
 
     # ---------------------------------------------------------------------- frame
     def process(self, ctx: FrameContext) -> None:
         self._now = ctx.timestamp
         ctx.paused = self._paused
+        self._process_two_hands(ctx)
         self._process_hand(ctx)
         self._process_face(ctx)
 
@@ -349,6 +433,7 @@ class GestureRulesProcessor(BaseProcessor):
 
         if self._paused:  # (also covers pause() called from another thread)
             self._release_held(ctx, reason="paused")
+            self._end_zoom(ctx, "paused")
 
         if hand is None:
             ctx.pinch_status = "PAUSED" if self._paused else "NO HAND DETECTED"
@@ -361,6 +446,23 @@ class GestureRulesProcessor(BaseProcessor):
         distance = pinch_distance(index_tip, thumb_tip)
         ctx.pinch_distance = distance
         left = is_pinch(distance, cfg.pinch_threshold_px * scale, self._pinching, cfg.pinch_release_margin_px * scale)
+        two_view = cfg.two_hand_enabled and len(ctx.hands) >= 2
+        if self._zooming:  # both hands are pinching to zoom: that is not a click
+            if self._pinching:
+                self._end_pinch(ctx, reason="two_hand")
+            if self._right_pinching:
+                self._end_right_pinch(ctx, reason="two_hand")
+            self._pinch_since = None
+            ctx.pinch_status = "ZOOM"
+            ctx.scroll_mode = False
+            return
+        if left and not self._pinching and two_view and cfg.two_hand_click_delay_s > 0:
+            # with two hands in view the first pinch might be the start of a zoom: wait a moment before clicking
+            if self._pinch_since is None:
+                self._pinch_since = ctx.timestamp
+            left = ctx.timestamp - self._pinch_since >= cfg.two_hand_click_delay_s
+        elif not left:
+            self._pinch_since = None
 
         # thumb + middle finger = right pinch; if both fingertips touch the thumb, whoever already
         # owns the gesture keeps it, otherwise the closer fingertip wins (ties -> left click)
@@ -379,7 +481,7 @@ class GestureRulesProcessor(BaseProcessor):
         pinching = left
 
         # hold an open palm / fist to pause or resume (never while a pinch is in progress)
-        pose = self._pause_pose(hand) and not left and not right
+        pose = self._pause_pose(hand) and not left and not right and not self._two_fist_held
         toggled, progress = self._pause_toggle.update(pose, ctx.timestamp)
         ctx.extras["pause_progress"] = progress
         if toggled:
@@ -419,6 +521,97 @@ class GestureRulesProcessor(BaseProcessor):
             self._end_right_pinch(ctx, reason="released")
 
         ctx.pinch_status = "HOLDING CLICK" if self._pinching else ("RIGHT CLICK" if self._right_pinching else "OPEN")
+
+    # ------------------------------------------------------------ two hands (v0.3)
+    def _process_two_hands(self, ctx: FrameContext) -> None:
+        cfg = self.hand_cfg
+        self._zoom.px_per_step = cfg.zoom_px_per_step * ctx.width / REFERENCE_WIDTH
+        self._two_fists.frames = cfg.two_fist_confirm_frames
+        if not (cfg.two_hand_enabled or cfg.max_hands >= 2):
+            return
+        hands = ctx.hands
+        self._per_hand_pinches(ctx)
+        if not cfg.two_hand_enabled:
+            return
+
+        # two fists = immediate pause / resume (works while paused too)
+        both_fists = cfg.two_fist_pause and len(hands) >= 2 and is_fist(hands[0]) and is_fist(hands[1])
+        self._two_fist_held = both_fists
+        if self._two_fists.update(both_fists):
+            self.set_paused(not self._paused, via="two_fists")
+            ctx.paused = self._paused
+            if self._paused:
+                self._release_held(ctx, reason="paused")
+        if self._paused or both_fists:
+            self._end_zoom(ctx, "paused" if self._paused else "two_fists")
+            return
+
+        # two-hand pinch zoom
+        scale = ctx.width / REFERENCE_WIDTH
+        if len(hands) < 2:
+            self._end_zoom(ctx, "hand_lost")
+            return
+        a, b = hands[0], hands[1]
+        both_pinched = all(
+            is_pinch(pinch_distance(h.index_tip, h.thumb_tip), cfg.pinch_threshold_px * scale, self._zooming, cfg.pinch_release_margin_px * scale)
+            for h in (a, b)
+        )
+        if not both_pinched:
+            self._end_zoom(ctx, "released")
+            return
+        ma, mb = _pinch_midpoint(a), _pinch_midpoint(b)
+        distance = pinch_distance(ma, mb)
+        center = ((ma[0] + mb[0]) / 2.0, (ma[1] + mb[1]) / 2.0)
+        if not self._zooming:
+            self._zooming = True
+            self._zoom.start(distance)
+            self._release_held(ctx, reason="two_hand")
+            self.emit("zoom_start", distance=distance, x=center[0], y=center[1])
+            return
+        zoom_scale, steps = self._zoom.update(distance)
+        self.emit("zoom", scale=zoom_scale, steps=steps, distance=distance, x=center[0], y=center[1])
+        if steps:
+            self.emit("zoom_in" if steps > 0 else "zoom_out", steps=abs(steps), scale=zoom_scale)
+
+    def _end_zoom(self, ctx: FrameContext, reason: str) -> None:
+        if self._zooming:
+            self._zooming = False
+            self._zoom.reset()
+            self.emit("zoom_end", reason=reason)
+
+    def _per_hand_pinches(self, ctx: FrameContext) -> None:
+        """``left_hand_pinch_*`` / ``right_hand_pinch_*`` for whichever hand pinches (thumb + index)."""
+        cfg = self.hand_cfg
+        scale = ctx.width / REFERENCE_WIDTH
+        by_label: dict[str, HandData] = {}
+        for h in ctx.hands:
+            if h.handedness in ("Left", "Right") and (h.handedness not in by_label or h.score > by_label[h.handedness].score):
+                by_label[h.handedness] = h
+        for label in ("Left", "Right"):
+            hand = by_label.get(label)
+            was = self._hand_pinching.get(label, False)
+            if hand is None or self._paused:
+                if was:
+                    self._emit_hand_pinch(label, False, None, "hand_lost" if hand is None else "paused")
+                    self._hand_pinching[label] = False
+                continue
+            distance = pinch_distance(hand.index_tip, hand.thumb_tip)
+            now = is_pinch(distance, cfg.pinch_threshold_px * scale, was, cfg.pinch_release_margin_px * scale)
+            if now != was:
+                self._hand_pinching[label] = now
+                self._emit_hand_pinch(label, now, hand, "released", distance)
+
+    def _emit_hand_pinch(self, label: str, start: bool, hand: HandData | None, reason: str, distance: float = 0.0) -> None:
+        mid = _pinch_midpoint(hand) if hand is not None else (None, None)
+        payload: dict[str, object] = {"hand": label, "x": mid[0], "y": mid[1]}
+        if start:
+            payload["distance"] = distance
+        else:
+            payload["reason"] = reason
+        suffix = "pinch_start" if start else "pinch_end"
+        self.emit(f"{label.lower()}_hand_{suffix}", **payload)
+        if label == "Left":
+            self.emit(f"left_{suffix}", **payload)  # alias
 
     def _release_held(self, ctx: FrameContext, reason: str) -> None:
         """End scroll / pinch / right pinch (hand lost, paused)."""

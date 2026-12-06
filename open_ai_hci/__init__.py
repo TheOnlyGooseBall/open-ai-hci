@@ -16,6 +16,7 @@ from ._version import __version__
 from .actions import BaseAction, OSKeyboardAction, OSMouseAction, WebSocketBridge
 from .config import (
     PROFILES,
+    AppsConfig,
     CameraConfig,
     FaceConfig,
     HandConfig,
@@ -24,15 +25,18 @@ from .config import (
     LLMConfig,
     MediaPipeConfig,
     MouseConfig,
+    ObjectConfig,
     OnnxConfig,
     PoseConfig,
     ScreenConfig,
     SmoothingConfig,
     VoiceConfig,
+    WebSocketConfig,
 )
 from .engine import FPSCounter, HCIEngine
 from .event_bus import Event, EventBus, EventType
 from .processors import (
+    AppContextProcessor,
     BaseProcessor,
     EMAFilter,
     GestureRulesProcessor,
@@ -40,10 +44,10 @@ from .processors import (
     OneEuroFilter,
     SmoothingProcessor,
 )
-from .processors.ai import Intent, LLMRouter, MultimodalAgent, ONNXGestureClassifier, VoiceListener
-from .sensors import BaseSensor, FaceSensor, HandSensor, PoseSensor
-from .types import CursorState, FaceData, FrameContext, HandData, HandLandmark, HeadPose, PoseData
-from .ui import HUD
+from .processors.ai import BuiltinProvider, Intent, LLMRouter, MultimodalAgent, ONNXGestureClassifier, VoiceListener
+from .sensors import BaseSensor, FaceSensor, HandSensor, ObjectSensor, PoseSensor
+from .types import CursorState, DetectedObject, FaceData, FrameContext, HandData, HandLandmark, HeadPose, PoseData
+from .ui import HUD, OverlayOptions
 
 __all__ = [
     "__version__",
@@ -51,18 +55,18 @@ __all__ = [
     "HCIEngine", "FPSCounter", "Event", "EventBus", "EventType",
     # config
     "HCIConfig", "CameraConfig", "HandConfig", "FaceConfig", "PoseConfig", "SmoothingConfig",
-    "MouseConfig", "ScreenConfig", "HUDConfig", "MediaPipeConfig", "OnnxConfig", "VoiceConfig", "LLMConfig", "PROFILES",
+    "MouseConfig", "ScreenConfig", "HUDConfig", "MediaPipeConfig", "OnnxConfig", "VoiceConfig", "LLMConfig", "ObjectConfig", "AppsConfig", "WebSocketConfig", "PROFILES",
     # sensors
-    "BaseSensor", "HandSensor", "FaceSensor", "PoseSensor",
+    "BaseSensor", "HandSensor", "FaceSensor", "PoseSensor", "ObjectSensor",
     # processors
-    "BaseProcessor", "SmoothingProcessor", "GestureRulesProcessor",
+    "BaseProcessor", "SmoothingProcessor", "GestureRulesProcessor", "AppContextProcessor",
     "EMAFilter", "OneEuroFilter", "KalmanFilter1D",
     # optional AI plugins (import safely without their dependencies)
-    "ONNXGestureClassifier", "MultimodalAgent", "VoiceListener", "Intent", "LLMRouter",
+    "ONNXGestureClassifier", "MultimodalAgent", "VoiceListener", "Intent", "LLMRouter", "BuiltinProvider",
     # actions
     "BaseAction", "OSMouseAction", "OSKeyboardAction", "WebSocketBridge",
     # ui
-    "HUD",
+    "HUD", "OverlayOptions",
     # data types
-    "FrameContext", "HandData", "FaceData", "PoseData", "CursorState", "HeadPose", "HandLandmark",
+    "FrameContext", "HandData", "FaceData", "PoseData", "CursorState", "HeadPose", "HandLandmark", "DetectedObject",
 ]

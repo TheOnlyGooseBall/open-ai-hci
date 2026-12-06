@@ -5,7 +5,7 @@ framework never imports it unless a :class:`WebSocketBridge` is actually used.
 
 Wire protocol (server -> client, one JSON object per text message)
 -----------------------------------------------------------------
-``{"type": "hello", "version": "0.2.0", "events": [...], "landmarks": false}``
+``{"type": "hello", "version": "0.3.0", "events": [...], "landmarks": false}``
     Sent once on connect.
 
 ``{"type": "event", "name": "pinch_start", "timestamp": 1730000000.12, "frame": 42,
@@ -14,8 +14,11 @@ Wire protocol (server -> client, one JSON object per text message)
 
 ``{"type": "frame", "frame": 42, "width": 1280, "height": 720, "timestamp": ..., "fps": 29.8,
 "pinch": "OPEN", "cursor": {"x": 100.0, "y": 200.0}, "hands": [{"handedness": "Right",
-"score": 0.98, "landmarks": [[x, y, z] x 21]}], "faces": [{"nose": [640, 360], ...}]}``
-    Per-frame landmark stream (only with ``stream_landmarks=True``). Landmarks are normalised (0..1).
+"score": 0.98, "landmarks": [[x, y, z] x 21]}], "faces": [{"nose": [640, 360], ...}],
+"poses": [{"landmarks": [[x, y, z] x 33], "visibility": [...]}], "objects": [{"label": "cup",
+"score": 0.87, "bbox": [x, y, w, h]}]}``
+    Per-frame landmark stream (only with ``stream_landmarks=True``). Landmarks are normalised (0..1);
+    ``poses`` / ``objects`` appear only when those sensors are on, ``bbox`` is in frame pixels (``width`` x ``height``).
 
 Client -> server (optional)
 ---------------------------
@@ -53,6 +56,10 @@ DEFAULT_EVENTS: tuple[str, ...] = (
     "head_flick", "head_flick_left", "head_flick_right", "blink",
     "scroll_start", "scroll", "scroll_end",
     "gesture", "gesture_end", "voice_command", "intent", "vlm_result", "alert",
+    # v0.3: two-hand gestures, per-hand pinches, pause, background objects, per-app profiles
+    "zoom_start", "zoom", "zoom_in", "zoom_out", "zoom_end",
+    "left_hand_pinch_start", "left_hand_pinch_end", "right_hand_pinch_start", "right_hand_pinch_end",
+    "control_paused", "control_resumed", "objects_detected", "app_changed", "app_profile_changed",
 )
 
 
@@ -250,6 +257,10 @@ class WebSocketBridge(BaseAction):
             ]
         if ctx.poses:
             message["poses"] = [{"landmarks": p.landmarks, "visibility": p.visibility} for p in ctx.poses]
+        if ctx.objects:
+            message["objects"] = [o.to_dict() for o in ctx.objects]
+        if ctx.paused:
+            message["paused"] = True
         if ctx.gesture:
             message["gesture"] = ctx.gesture
         self._enqueue(json.dumps(jsonable(message, self.precision), separators=(",", ":")), "frame")

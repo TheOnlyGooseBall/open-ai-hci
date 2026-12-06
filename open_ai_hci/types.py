@@ -24,6 +24,7 @@ __all__ = [
     "HeadPose",
     "FaceData",
     "PoseData",
+    "DetectedObject",
     "CursorState",
     "FrameContext",
     "jsonable",
@@ -190,6 +191,24 @@ class PoseData:
 
 
 @dataclass
+class DetectedObject:
+    """One background object found by the :class:`~open_ai_hci.sensors.object_sensor.ObjectSensor`.
+
+    Attributes:
+        label: Category name (``"cup"``, ``"laptop"``, ...).
+        score: Detection confidence, 0..1.
+        bbox: ``(x, y, width, height)`` in frame pixels.
+    """
+
+    label: str
+    score: float
+    bbox: tuple[int, int, int, int]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"label": self.label, "score": round(float(self.score), 3), "bbox": [int(v) for v in self.bbox]}
+
+
+@dataclass
 class CursorState:
     """Smoothed screen-space cursor produced by the smoothing processor.
 
@@ -221,6 +240,7 @@ class FrameContext:
     hands: list[HandData] = field(default_factory=list)
     faces: list[FaceData] = field(default_factory=list)
     poses: list[PoseData] = field(default_factory=list)
+    objects: list[DetectedObject] = field(default_factory=list)
     cursor: CursorState | None = None
     pinch_status: str = "DISCONNECTED"
     pinch_distance: float | None = None
@@ -254,6 +274,7 @@ class FrameContext:
             "hands": self.hands,
             "faces": self.faces,
             "poses": self.poses,
+            "objects": self.objects,
             "cursor": self.cursor,
             "pinch_status": self.pinch_status,
             "pinch_distance": self.pinch_distance,

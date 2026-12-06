@@ -6,6 +6,8 @@ on:
   pull_request:
 
 jobs:
+  # Linux, Windows and macOS all run the whole suite (llama-cpp-python is deliberately NOT installed:
+  # the built-in LLM is tested against a mocked llama_cpp, so CI needs no model download or compiler).
   test:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -34,5 +36,5 @@ jobs:
         run: pytest
       - name: Core imports without optional AI dependencies
         run: |
-          pip uninstall -y onnxruntime websockets
-          python -c "import open_ai_hci; print(open_ai_hci.__version__)"
+          pip uninstall -y onnxruntime websockets pillow
+          python -c "import open_ai_hci, sys; print(open_ai_hci.__version__); assert 'llama_cpp' not in sys.modules"

@@ -7,14 +7,14 @@ from open_ai_hci.actions.os_keyboard import parse_hotkey
 
 @pytest.fixture
 def mouse(bare_engine, fake_pag):
-    act = bare_engine.add_action(OSMouseAction(pyautogui_module=fake_pag))
+    act = bare_engine.add_action(OSMouseAction(pyautogui_module=fake_pag, wheel_unit=1))
     bare_engine.setup()
     return act
 
 
 def test_failsafe_and_pause_are_applied_from_config(bare_engine, fake_pag):
     bare_engine.config.mouse.failsafe, bare_engine.config.mouse.pause = False, 0.05
-    bare_engine.add_action(OSMouseAction(pyautogui_module=fake_pag))
+    bare_engine.add_action(OSMouseAction(pyautogui_module=fake_pag, wheel_unit=1))
     bare_engine.setup()
     assert fake_pag.FAILSAFE is False and fake_pag.PAUSE == 0.05
 
@@ -57,7 +57,7 @@ def test_head_flick_is_ignored_by_default(bare_engine, mouse, fake_pag):
 
 
 def test_head_flick_right_clicks_when_opted_in(bare_engine, fake_pag):
-    bare_engine.add_action(OSMouseAction(MouseConfig(right_click_on_flick=True), pyautogui_module=fake_pag))
+    bare_engine.add_action(OSMouseAction(MouseConfig(right_click_on_flick=True), pyautogui_module=fake_pag, wheel_unit=1))
     bare_engine.setup()
     alerts = []
     bare_engine.on("alert", alerts.append)
@@ -75,7 +75,7 @@ def test_right_click_event_clicks_right(bare_engine, mouse, fake_pag):
 
 
 def test_move_cursor_false_leaves_the_cursor_alone(bare_engine, fake_pag):
-    bare_engine.add_action(OSMouseAction(MouseConfig(move_cursor=False), pyautogui_module=fake_pag))
+    bare_engine.add_action(OSMouseAction(MouseConfig(move_cursor=False), pyautogui_module=fake_pag, wheel_unit=1))
     bare_engine.setup()
     bare_engine.emit("cursor_move", x=5, y=5, raw_x=0, raw_y=0)
     bare_engine.emit("pinch_start", x=5, y=5, distance=1.0, handedness="Right")
@@ -83,7 +83,7 @@ def test_move_cursor_false_leaves_the_cursor_alone(bare_engine, fake_pag):
 
 
 def test_reconfigure_resubscribes_live(bare_engine, fake_pag):
-    act = bare_engine.add_action(OSMouseAction(pyautogui_module=fake_pag))
+    act = bare_engine.add_action(OSMouseAction(pyautogui_module=fake_pag, wheel_unit=1))
     bare_engine.setup()
     bare_engine.config.mouse.right_click_on_pinch = False
     bare_engine.config.mouse.left_click_on_pinch = False
@@ -181,8 +181,8 @@ def test_scroll_and_voice_intents(bare_engine, mouse, fake_pag):
 
 
 def test_config_switches_control_subscriptions(bare_engine, fake_pag):
-    cfg = MouseConfig(left_click_on_pinch=False, right_click_on_pinch=False, right_click_on_flick=False, handle_intents=False)
-    act = bare_engine.add_action(OSMouseAction(cfg, pyautogui_module=fake_pag))
+    cfg = MouseConfig(left_click_on_pinch=False, right_click_on_pinch=False, right_click_on_flick=False, handle_intents=False, zoom_with_ctrl_wheel=False)
+    act = bare_engine.add_action(OSMouseAction(cfg, pyautogui_module=fake_pag, wheel_unit=1))
     assert set(act.subscriptions()) == {"cursor_move", "scroll"}
 
 
@@ -249,3 +249,9 @@ def test_keyboard_intents(bare_engine, keyboard, fake_pag):
     for intent, args in [("hotkey", {"keys": "ctrl+v"}), ("press", {"key": "enter"}), ("type", {"text": "hello"}), ("click", {})]:
         bare_engine.emit("intent", intent=intent, args=args, text="", origin="voice", confidence=1.0, context={})
     assert fake_pag.names() == ["hotkey", "press", "write"]  # "click" is the mouse's job
+
+
+@pytest.mark.parametrize("platform,expected", [("win32", 120), ("linux", 1), ("darwin", 1)])
+def test_default_wheel_unit_follows_the_platform(monkeypatch, fake_pag, platform, expected):
+    monkeypatch.setattr("open_ai_hci.actions.os_mouse.sys.platform", platform)
+    assert OSMouseAction(pyautogui_module=fake_pag).wheel_unit == expected

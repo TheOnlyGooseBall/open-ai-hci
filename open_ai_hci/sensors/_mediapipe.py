@@ -25,15 +25,17 @@ from typing import Any
 import numpy as np
 
 from .._models import ensure_model
-from ..config import FaceConfig, HandConfig, MediaPipeConfig, PoseConfig
+from ..config import FaceConfig, HandConfig, MediaPipeConfig, ObjectConfig, PoseConfig
 
 __all__ = [
     "RawHand",
     "RawPose",
+    "RawObject",
     "resolve_backend",
     "create_hand_backend",
     "create_face_backend",
     "create_pose_backend",
+    "create_object_backend",
 ]
 
 logger = logging.getLogger("open_ai_hci")
@@ -50,6 +52,13 @@ class RawHand:
 class RawPose:
     landmarks: np.ndarray  # (33, 3)
     visibility: np.ndarray  # (33,)
+
+
+@dataclass
+class RawObject:
+    label: str
+    score: float
+    bbox: tuple[int, int, int, int]  # x, y, w, h in frame pixels
 
 
 class _Backend(ABC):
@@ -106,7 +115,7 @@ class _LegacyHands(_Backend):
     def __init__(self, cfg: HandConfig) -> None:
         mp = _import_mediapipe()
         self._det = mp.solutions.hands.Hands(
-            max_num_hands=cfg.max_hands,
+            max_num_hands=cfg.hands_wanted,
             min_detection_confidence=cfg.detection_confidence,
             min_tracking_confidence=cfg.tracking_confidence,
             model_complexity=cfg.model_complexity,
@@ -188,7 +197,7 @@ class _TasksHands(_Backend):
         options = vision.HandLandmarkerOptions(
             base_options=mp_python.BaseOptions(model_asset_path=str(path)),
             running_mode=vision.RunningMode.VIDEO,
-            num_hands=cfg.max_hands,
+            num_hands=cfg.hands_wanted,
             min_hand_detection_confidence=cfg.detection_confidence,
             min_hand_presence_confidence=cfg.tracking_confidence,
             min_tracking_confidence=cfg.tracking_confidence,
@@ -266,6 +275,39 @@ class _TasksPose(_Backend):
         self._det.close()
 
 
+class _TasksObjects(_Backend):
+    """MediaPipe ObjectDetector (EfficientDet-Lite0). Only exists in the Tasks API, so it is used with either backend."""
+
+    def __init__(self, cfg: ObjectConfig, mp_cfg: MediaPipeConfig) -> None:
+        self._mp, mp_python, vision = _tasks_modules()
+        path = ensure_model("object", mp_cfg.object_model_path, mp_cfg.model_dir, mp_cfg.auto_download)
+        options = vision.ObjectDetectorOptions(
+            base_options=mp_python.BaseOptions(model_asset_path=str(path)),
+            running_mode=vision.RunningMode.VIDEO,
+            max_results=max(cfg.max_results + len(cfg.ignore_labels), cfg.max_results),  # room for the labels we drop
+            score_threshold=cfg.score_threshold,
+            category_allowlist=list(cfg.allow_labels) or None,
+        )
+        self._det = vision.ObjectDetector.create_from_options(options)
+        self._ts = _Monotonic()
+
+    def detect(self, rgb: np.ndarray, timestamp_ms: int) -> list[RawObject]:
+        res = self._det.detect_for_video(_mp_image(self._mp, rgb), self._ts(timestamp_ms))
+        out: list[RawObject] = []
+        for det in res.detections or []:
+            if not det.categories:
+                continue
+            cat = det.categories[0]
+            box = det.bounding_box
+            out.append(
+                RawObject(str(cat.category_name or cat.display_name or "?"), float(cat.score), (int(box.origin_x), int(box.origin_y), int(box.width), int(box.height)))
+            )
+        return out
+
+    def close(self) -> None:
+        self._det.close()
+
+
 # ------------------------------------------------------------------------------ factories
 def create_hand_backend(cfg: HandConfig, mp_cfg: MediaPipeConfig) -> _Backend:
     kind = resolve_backend(mp_cfg)
@@ -283,3 +325,8 @@ def create_pose_backend(cfg: PoseConfig, mp_cfg: MediaPipeConfig) -> _Backend:
     kind = resolve_backend(mp_cfg)
     logger.info("Pose tracking backend: %s", kind)
     return _LegacyPose(cfg) if kind == "legacy" else _TasksPose(cfg, mp_cfg)
+
+
+def create_object_backend(cfg: ObjectConfig, mp_cfg: MediaPipeConfig) -> _Backend:
+    logger.info("Object detection backend: tasks (efficientdet_lite0)")
+    return _TasksObjects(cfg, mp_cfg)

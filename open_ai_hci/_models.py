@@ -29,6 +29,7 @@ MODEL_URLS: dict[str, str] = {
     "pose_lite": f"{_BASE}/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
     "pose_full": f"{_BASE}/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
     "pose_heavy": f"{_BASE}/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task",
+    "object": f"{_BASE}/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite",
 }
 
 _MIN_BYTES = 100_000  # anything smaller is certainly an error page, not a model

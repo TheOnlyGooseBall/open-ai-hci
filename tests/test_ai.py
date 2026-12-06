@@ -30,9 +30,12 @@ def test_importing_the_ai_package_needs_no_ai_dependencies():
 
     code = (
         "import sys\n"
-        "for m in ('onnxruntime','torch','websockets','faster_whisper','sounddevice'): sys.modules[m] = None\n"
+        "for m in ('onnxruntime','torch','websockets','faster_whisper','sounddevice','llama_cpp','huggingface_hub','PIL'): sys.modules[m] = None\n"
         "import open_ai_hci\n"
-        "from open_ai_hci import ONNXGestureClassifier, MultimodalAgent, WebSocketBridge\n"
+        "from open_ai_hci import ONNXGestureClassifier, MultimodalAgent, WebSocketBridge, BuiltinProvider, ObjectSensor, AppContextProcessor\n"
+        "from open_ai_hci import HCIConfig, HCIEngine\n"
+        "cfg = HCIConfig(); cfg.mouse.enabled = False\n"
+        "HCIEngine(cfg, sensors=[], raise_errors=True)  # default LLM provider is 'builtin' but the router is off: nothing is loaded\n"
         "print('ok')\n"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=str(__import__("pathlib").Path(__file__).parent.parent))

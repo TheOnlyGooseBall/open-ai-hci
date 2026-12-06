@@ -538,7 +538,7 @@ def test_dry_run_marks_intents_and_actions_do_not_execute():
     engine, router, _ = router_engine(
         [openai_reply(reply)],
         cfg=LLMConfig(provider="lmstudio", dry_run=True),
-        actions=[OSMouseAction(pyautogui_module=pag), OSKeyboardAction(pyautogui_module=pag)],
+        actions=[OSMouseAction(pyautogui_module=pag, wheel_unit=1), OSKeyboardAction(pyautogui_module=pag)],
     )
     router.submit("do it")
     pump(engine, router)
@@ -583,6 +583,7 @@ def test_route_is_a_blocking_helper_and_raises_on_failure():
 
 
 def test_reconfigure_rebuilds_the_provider(bare_engine):
+    bare_engine.config.llm.provider = "ollama"
     router = LLMRouter(http=FakeHTTP(openai_reply("{}")), env={})
     bare_engine.add_processor(router)
     router.setup()

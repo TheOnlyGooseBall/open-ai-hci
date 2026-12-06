@@ -16,6 +16,8 @@ That is a working touchless mouse: your index finger moves the cursor, a thumb +
 
 Prefer buttons to code? Run **`open-ai-hci gui`** for a desktop control panel (built-in `tkinter`, no extra dependencies).
 
+**New in v0.3.0:** a **built-in offline micro-LLM** (no Ollama, no key, no internet after one 400 MB download), **per-app gesture profiles** that follow the window you are using, **two-hand gestures** (pinch-zoom, two-fist pause), left / right hand events, optional **object and full-body tracking**, a **Live Camera View** in the GUI, an optional cursor screenshot for vision models, and drop-in **Unity** and **browser** integrations. See [What's new in v0.3.0](#whats-new-in-v030).
+
 ## Use cases
 
 Desktop apps and games (camera input without writing vision code), accessibility tools (hands-free pointing with tunable thresholds), robotics and installations (stream landmarks over WebSocket), spatial UIs (Unity / Unreal / Godot / web clients), research (record labelled landmarks, train your own classifier, drop it back in), and assistants that combine a gesture, the cursor position and a spoken or typed command through a local or cloud LLM.
@@ -31,8 +33,19 @@ pip install -e .              # lightweight core: numpy, opencv-python, mediapip
 pip install -e ".[ai]"        # + onnxruntime, websockets  (custom gesture models, WebSocket bridge)
 pip install -e ".[train]"     # + scikit-learn, skl2onnx, onnxruntime  (open-ai-hci train)
 pip install -e ".[voice]"     # + faster-whisper, sounddevice  (voice commands)
+pip install -e ".[local-llm]" # + llama-cpp-python, huggingface-hub  (built-in offline LLM, see below)
+pip install -e ".[gui]"       # + pillow  (smoother Live Camera View; works without it)
 pip install -e ".[all]"       # everything optional
 ```
+
+**Built-in offline LLM (`provider="builtin"`).** Install the extra, then pick *Built-in Offline Micro-LLM* in the GUI's *LLM Integration* tab (it is the default provider) or set `llm.provider = "builtin"`:
+
+```bash
+pip install -e ".[local-llm]"      # from a clone;  pip install "open-ai-hci[local-llm]"  from PyPI
+open-ai-hci gui                    # LLM Integration -> Download / Load Model
+```
+
+The first use downloads a small quantised model (**Qwen2.5-0.5B-Instruct, about 400 MB**; or Qwen2.5-1.5B, about 980 MB) once into `~/.cache/open_ai_hci/llm/` (progress is logged and shown in the GUI). After that everything runs offline. `llama-cpp-python` ships prebuilt wheels for most platforms; if `pip` tries to compile it and fails, install a C/C++ compiler (Windows: *Build Tools for Visual Studio*; macOS: `xcode-select --install`; Linux: `build-essential cmake`) or use a prebuilt wheel from the llama-cpp-python project. The core never imports `llama_cpp` unless you select this provider, so `pip install -e .` stays light.
 
 Check your setup at any time:
 
@@ -40,7 +53,7 @@ Check your setup at any time:
 python -m open_ai_hci doctor
 ```
 
-Requires Python 3.10+, a webcam, and (for OS mouse control) a desktop session. The desktop GUI needs `tkinter`, which ships with Python on Windows and macOS (Debian / Ubuntu: `sudo apt install python3-tk`). LLM routing needs **no** extra package: it uses the standard library only. See [Troubleshooting](#troubleshooting) for macOS permissions and Linux/Wayland notes.
+Requires Python 3.10+, a webcam, and (for OS mouse control) a desktop session. The desktop GUI needs `tkinter`, which ships with Python on Windows and macOS (Debian / Ubuntu: `sudo apt install python3-tk`). LLM routing to Ollama / LM Studio / cloud models needs **no** extra package (standard library only); the built-in offline model needs `.[local-llm]`. See [Troubleshooting](#troubleshooting) for macOS permissions and Linux/Wayland notes.
 
 ## Try it
 
@@ -49,6 +62,7 @@ python -m open_ai_hci                    # the prototype behaviour with the diag
 python -m open_ai_hci --profile precise  # One-Euro smoothing, every frame processed
 python -m open_ai_hci --no-mouse         # tracking + HUD only; your cursor is untouched
 python -m open_ai_hci gui                # desktop control panel (same as examples/06_desktop_gui.py)
+python -m open_ai_hci --two-hand --pose --objects --websocket   # v0.3 features from the command line
 python examples/01_mouse_hud_demo.py
 ```
 
@@ -80,7 +94,7 @@ Press **q** in the preview window to quit. **Safety:** PyAutoGUI's failsafe is o
 
 Everything is a small class with a three-method lifecycle (`attach` → `setup` → `close`) and one job. The engine owns the loop, the FPS counter and error isolation: a plugin that raises is logged and reported as an `error` event, and the loop keeps running.
 
-### Default behaviour (v0.2)
+### Default behaviour (v0.2, unchanged in v0.3)
 
 | Behaviour | Default | Config key |
 |---|---|---|
@@ -113,6 +127,67 @@ The `prototype` profile is pinned by a test that replays 600 random frames throu
 
 ---
 
+## What's new in v0.3.0
+
+### Built-in offline micro-LLM
+
+`LLMConfig(enabled=True)` now defaults to `provider="builtin"`: a small GGUF model running in-process through `llama-cpp-python` (install with `pip install -e ".[local-llm]"`). It is loaded **once on the router's background thread** (never in the 60 FPS loop), generation is constrained to the `{"actions": [...]}` JSON schema, `n_ctx` is 1024 and `n_threads` is auto-tuned (`llm.n_ctx`, `llm.n_threads`). Choose the size with `llm.model` (`"qwen2.5-0.5b"` fast, `"qwen2.5-1.5b"` smarter) or point `llm.model_path` at any local `.gguf`. All the safety rules of the router below (blocked hotkeys, action allow-list, dry run) apply unchanged. If `llama-cpp-python` is missing the router switches itself off with a one-line hint; nothing else is affected.
+
+### Per-app automatic profile switching
+
+`apps.enabled = True` starts `AppContextProcessor`, which polls the **active window** (stdlib `ctypes` on Windows; `osascript` on macOS; `xdotool` / `xprop` on Linux/X11, nothing extra to install) and emits `app_changed(app_name, window_title)` and `app_profile_changed(profile)`. Profiles map app names to gesture → hotkey bindings and temporary setting overrides:
+
+```yaml
+apps:
+  enabled: true
+  profiles:
+    chrome:                        # the name is the pattern when there is no "match"
+      bindings: {gesture_peace: alt+left, zoom_in: ctrl+plus, zoom_out: ctrl+minus}
+    powerpoint:
+      match: [powerpnt, powerpoint]
+      bindings: {left_hand_pinch_start: left, right_hand_pinch_start: right}   # a key name = press it
+    vlc:
+      bindings: {pinch_start: space}                  # pinch = play / pause
+      overrides: {hand.pinch_threshold_px: 55}        # reverted when you leave VLC
+```
+
+Patterns are case-insensitive substrings of the app name or window title (`re:<regex>` for a regular expression); the first matching profile wins, `apps.default_profile` applies otherwise. A binding is `ctrl+t`, `press:enter` or `type:hello`. The GUI's **App Profiles** tab edits all of this visually (it can read the name of the window you switch to). On Wayland the focused window is not exposed, so no profile switches there.
+
+### Two-hand gestures, left / right hands
+
+Set `hand.two_hand_enabled = True` (GUI: *Two-hand gestures*, CLI: `--two-hand`). Both hands are tracked; the **right hand drives the cursor** (`hand.primary`). New events:
+
+| Event | Payload | Fired when |
+|---|---|---|
+| `left_hand_pinch_start` / `_end`, `right_hand_pinch_start` / `_end` | `hand, x, y, distance` / `hand, reason` | that hand's thumb + index pinch (also available with `hand.max_hands = 2` alone). `left_pinch_start` / `left_pinch_end` are aliases for the left hand |
+| `zoom_start`, `zoom`, `zoom_in`, `zoom_out`, `zoom_end` | `scale, steps, distance, x, y` | **both** hands pinching and moving apart (`zoom_in`) or together (`zoom_out`); `hand.zoom_px_per_step` sets the sensitivity. The mouse action turns it into **Ctrl + mouse wheel** (`mouse.zoom_with_ctrl_wheel`) |
+| `control_paused` / `control_resumed` with `via="two_fists"` | | both fists shown for ~70 ms: pauses / resumes **immediately** (no 1 s hold) |
+
+> **Naming note:** there is deliberately no `right_pinch` alias for the right hand. `right_pinch_start` / `right_pinch_end` already mean the thumb + *middle-finger* pinch that right-clicks, so the right hand's index pinch is `right_hand_pinch_start`.
+
+While two hands are visible, a single-hand pinch click waits `hand.two_hand_click_delay_s` (0.12 s) so the first hand of a zoom does not click. Off by default: the single-hand behaviour of v0.2 is unchanged.
+
+### Objects and body pose
+
+`object.enabled = True` adds `ObjectSensor` (MediaPipe `ObjectDetector`, `efficientdet_lite0`, about 7 MB downloaded once to `~/.cache/open_ai_hci/models`). It runs on every 3rd processed frame and emits `objects_detected(objects=[{"label","score","bbox"}])` when the set of objects changes; the labels also reach the LLM router as context (*"what is on my desk"*). `pose.enabled = True` adds the 33-joint body skeleton (`PoseSensor`). Hand, pose and object sensors run side by side; each one is opt-in and a sensor that cannot start (for example a blocked model download) is reported in the GUI's Engine tab instead of stopping the others. Switching them on in the GUI starts them on the fly.
+
+### Cursor screenshot for vision models
+
+`llm.include_cursor_crop = True` (off by default) attaches a compressed 512×512 JPEG of the screen around the cursor to the request, taken on the background thread (needs Pillow: `pip install ".[gui]"`). It is only sent to vision-capable providers (Ollama `llava` / `llama3.2-vision`, LM Studio VLMs, OpenAI, Anthropic, Gemini); the built-in text model ignores it. **It sends part of your screen to the provider you chose: a cloud provider receives it over the internet.** `llm.cursor_crop_size` changes the size.
+
+### Live Camera View
+
+The GUI's **Live Camera View** tab shows the mirrored camera feed with switchable overlays: left hand (blue) and right hand (green) skeletons with `LEFT` / `RIGHT` labels, the 33-joint body skeleton, object boxes with `label NN%`, and the cursor target with the pinch status. Check boxes: **Show Left/Right Hands**, **Show All Body Joints (Pose)**, **Detect Background Objects**; they start the matching sensor live. Frames are only drawn while the tab is open. The same drawing code (`open_ai_hci.ui.overlay`) powers the OpenCV HUD.
+
+### Unity and browser integrations
+
+Start the bridge with `open-ai-hci run --websocket` (or the GUI's *WebSocket Bridge* switch and port in the Engine tab; it listens on `127.0.0.1` only), then:
+
+- **Browser:** open `integrations/web/demo.html` for a live 21-point hand skeleton (plus body and objects); `integrations/web/open-ai-hci.js` is a dependency-free client (`new OpenAIHCI(url).on("zoom", ...)`).
+- **Unity:** copy `integrations/unity/OpenAIHCIReceiver.cs` into `Assets/`, add the component to a GameObject and subscribe to `EventReceived` / `FrameReceived` (callbacks run on the main thread). Desktop and mobile players; WebGL builds use the JavaScript client.
+
+---
+
 ## Events
 
 Subscribe with `hci.on(name, handler)`, as a decorator (`@hci.on("pinch_start")`), with `hci.once(...)`, or to everything with `hci.on("*", handler)` (the per-frame `frame` event is excluded from `"*"`). Payload keys are readable as attributes: `event.x`, `event.get("x")` or `event.data["x"]`. Misspelled built-in names (`"pinch_strat"`) trigger a warning that suggests the right one.
@@ -127,8 +202,9 @@ Subscribe with `hci.on(name, handler)`, as a decorator (`@hci.on("pinch_start")`
 | `pinch_end` | `reason ("released"/"hand_lost"), x, y` | pinch released |
 | `drag_start` / `drag_move` / `drag_end` | `x, y, start_x, start_y` / `x, y, dx, dy` / `reason, x, y` | cursor travels `hand.drag_threshold_px` while pinched |
 | `right_pinch_start` / `right_pinch_end` | `x, y, distance` / `reason, x, y` | thumb + middle finger touch / release |
+| `left_hand_pinch_*`, `right_hand_pinch_*`, `zoom*`, `objects_detected`, `app_changed`, `app_profile_changed` | see [What's new in v0.3.0](#whats-new-in-v030) | two-hand mode, object sensor, per-app profiles |
 | `right_click` | `x, y, via ("pinch" / "flick" / "ai_gesture")` | any right-click source fired (the mouse action listens to this) |
-| `control_paused` / `control_resumed` | `via` | the pause pose was held, or `hci.pause()` / `hci.resume()` was called |
+| `control_paused` / `control_resumed` | `via ("open_palm" / "two_fists" / ...)` | the pause pose was held, both fists were shown, or `hci.pause()` / `hci.resume()` was called |
 | `head_flick`, `head_flick_left`, `head_flick_right` | `direction, dx, dy, x, y` | sharp horizontal nose flick (opt-in: `face.flick_enabled`) |
 | `blink` | `ear` | a blink (`face.enable_blink = True`) |
 | `scroll_start` / `scroll` / `scroll_end` | `amount` (wheel clicks, + is up) | two-finger scroll pose (`hand.scroll_enabled = True`) |
@@ -263,7 +339,7 @@ The classifier and agent *degrade gracefully* (log the hint and switch themselve
 
 ### LLM intent / action router
 
-`LLMRouter` turns **a command (typed or spoken) + your current hand gesture + the cursor position** into structured actions, and the existing mouse and keyboard actions execute them. It works with local and cloud models through plain `urllib`; there is nothing to install.
+`LLMRouter` turns **a command (typed or spoken) + your current hand gesture + the cursor position** into structured actions, and the existing mouse and keyboard actions execute them. It works with the built-in offline model (`pip install -e ".[local-llm]"`) and with local and cloud servers through plain `urllib` (nothing to install for those).
 
 ```python
 from open_ai_hci import HCIEngine, HCIConfig, LLMConfig, LLMRouter
@@ -276,6 +352,7 @@ hci.get(LLMRouter).submit("open this in a new tab", source="text")
 
 | `llm.provider` | Default endpoint | Key |
 |---|---|---|
+| `builtin` (default) | none: in-process llama.cpp model, `pip install -e ".[local-llm]"` | none |
 | `ollama` | `http://localhost:11434/v1` (OpenAI-compatible; a URL without `/v1` uses the native `/api/chat`) | none |
 | `lmstudio` | `http://localhost:1234/v1` | none |
 | `openai_compatible` | your `base_url` (vLLM, llama.cpp, LocalAI, ...) | optional |
@@ -327,7 +404,11 @@ A tabbed control panel built on the standard library's `tkinter` (no extra depen
 | **Engine Controls** | Start / Stop / Pause, and a live `Running` / `Paused` / `Stopped` status with FPS |
 | **Core Vision & Gestures** | Hand Cursor, Pinch Left-Click, Middle-Pinch Right-Click, Open-Palm Pause Toggle, Diagnostic HUD; sliders for Cursor Smoothing (0.05 to 0.80) and Pinch Threshold (20 to 80 px) that apply **live** |
 | **Custom ONNX AI Model** | Enable a model, pick the `.onnx` file, confidence slider (0.50 to 0.95), **Record Gesture** and **Train Model** buttons (they run `open-ai-hci record` / `train`; a trained model is selected automatically) |
-| **LLM Integration** | Enable the router, provider dropdown (Ollama, LM Studio, Custom OpenAI-Compatible URL, OpenAI, Anthropic, Google Gemini) that auto-fills the Base URL and model, a masked API key field, **Test Connection** with a green / red badge, and a box to try a command |
+| **LLM Integration** | Enable the router; provider dropdown (default **Built-in Offline Micro-LLM (No external app)**, then Ollama, LM Studio, Custom OpenAI-Compatible URL, OpenAI, Anthropic, Google Gemini). The built-in model has a size dropdown (`Qwen2.5-0.5B (Fast, ~400MB)`, `Qwen2.5-1.5B (Smarter, ~980MB)`, `Custom .gguf file...`) and a **Download / Load Model** button with progress; the others auto-fill the Base URL and model and have a masked API key field. **Test Connection** with a green / red badge, and a box to try a command |
+| **Live Camera View** | The camera with switchable overlays: left / right hand skeletons, body joints, object boxes, cursor target and pinch status |
+| **App Profiles** | Bind gestures to hotkeys per application; the profile follows the active window |
+
+The **Engine Controls** tab also holds the **WebSocket Bridge** switch and port for the Unity / browser integrations, and lists any optional sensor (pose, objects) that could not start.
 
 **Save Profile** writes everything to `config.yaml`. The API key is only written if you tick *Remember the key* (it is then plain text); otherwise set `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`. Camera, HUD, ONNX and LLM changes take effect after Stop, then Start; sliders and gesture check boxes apply instantly. The camera can only be used by one program, so Record Gesture asks you to stop the engine first. On macOS the HUD window cannot run next to the GUI (OpenCV needs the main thread), so that check box is disabled there.
 
@@ -339,16 +420,20 @@ A tabbed control panel built on the standard library's `tkinter` (no extra depen
 hci.add_action(WebSocketBridge(host="127.0.0.1", port=8765, stream_landmarks=True))
 ```
 
+Or without code: `open-ai-hci run --websocket [--ws-port 9000]`, `websocket.enabled: true` in `config.yaml`, or the GUI's Engine tab. Ready-made clients live in `integrations/` (browser demo + JS library, Unity C# receiver).
+
 Messages are JSON text frames. **There is no authentication**, so the default bind is localhost only; think before binding `0.0.0.0`.
 
 ```jsonc
-{"type":"hello","version":"0.2.0","events":["pinch_start", ...],"landmarks":true}
+{"type":"hello","version":"0.3.0","events":["pinch_start", ...],"landmarks":true}
 {"type":"event","name":"pinch_start","timestamp":1730000000.12,"frame":42,"source":"gesture_rules",
  "data":{"x":960.0,"y":540.0,"distance":38.2,"handedness":"Right"}}
 {"type":"frame","frame":42,"width":1280,"height":720,"fps":29.8,"pinch":"OPEN",
  "cursor":{"x":960.0,"y":540.0,"active":true},
  "hands":[{"handedness":"Right","score":0.98,"landmarks":[[0.51,0.62,-0.01], ...21 points...]}],
- "faces":[{"nose":[640,360],"ear":null,"head_pose":null}]}
+ "faces":[{"nose":[640,360],"ear":null,"head_pose":null}],
+ "poses":[{"landmarks":[[0.5,0.2,-0.3], ...33 points...],"visibility":[0.99, ...]}],     // only with pose.enabled
+ "objects":[{"label":"cup","score":0.87,"bbox":[100,100,150,120]}]}                       // only with object.enabled
 ```
 
 Client → server: `{"type":"subscribe","events":["pinch_start","frame"]}` narrows that client (`["*"]` = all) and `{"type":"ping"}` answers `{"type":"pong"}`. Landmarks are normalised 0–1; `frame` messages are throttled by `max_stream_hz`. Run `python examples/03_websocket_stream.py` and `... --client` to see it live.
@@ -374,13 +459,14 @@ open_ai_hci/
   engine.py        orchestration loop, FPS manager, error isolation
   event_bus.py     typed pub/sub
   config.py        dataclass config, YAML/JSON, calibration profiles
-  sensors/         hand_sensor · face_sensor (blink, head pose) · pose_sensor · MediaPipe backends
-  processors/      smoothing · gesture_rules · ai/ (onnx_classifier, llm_router, voice_intent, multimodal_agent)
+  sensors/         hand_sensor · face_sensor (blink, head pose) · pose_sensor · object_sensor · MediaPipe backends
+  processors/      smoothing · gesture_rules · app_context · ai/ (onnx_classifier, llm_router, voice_intent, multimodal_agent)
   actions/         os_mouse · os_keyboard · websocket_bridge
-  ui/              hud (diagnostic overlay) · gui + gui_model (tkinter control panel)
+  ui/              hud (diagnostic overlay) · overlay (shared drawing) · gui + gui_model (tkinter control panel)
   features.py      landmark features shared by training and inference
   recording.py     dataset writer/loader (`open-ai-hci record`)
   training.py      sklearn -> ONNX trainer (`open-ai-hci train`)
+integrations/      unity/OpenAIHCIReceiver.cs · web/open-ai-hci.js + demo.html
 tools/  examples/  tests/
 ```
 
@@ -391,7 +477,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite needs no camera, display or model downloads: detectors and PyAutoGUI are replaced by scripted fakes, and the MediaPipe Tasks adapters run against the real installed MediaPipe classes. It covers the rule math (including the prototype-equivalence replay), event bus, smoothing filters, config, the engine loop on synthetic video, actions, the WebSocket server with a real client, the AI plugins (including a real ONNX round trip and a training run), the LLM router against mocked HTTP and a real local test server, the voice processor, and the HUD. The tkinter tests drive the real window and skip themselves when there is no display (on Linux CI: `xvfb-run pytest`).
+The suite needs no camera, display or model downloads: detectors and PyAutoGUI are replaced by scripted fakes, and the MediaPipe Tasks adapters run against the real installed MediaPipe classes. It covers the rule math (including the prototype-equivalence replay), event bus, smoothing filters, config, the engine loop on synthetic video, actions, the WebSocket server with a real client, the AI plugins (including a real ONNX round trip and a training run), the LLM router against mocked HTTP and a real local test server (the built-in model against a mocked `llama_cpp`, so CI needs no model or compiler), per-app profiles, two-hand gestures, the object / pose sensors, the browser client against the real bridge (through Node),  the voice processor, and the HUD. The tkinter tests drive the real window and skip themselves when there is no display (on Linux CI: `xvfb-run pytest`). GitHub Actions runs the suite on Linux, Windows and macOS.
 
 ## Troubleshooting
 
@@ -406,6 +492,9 @@ The suite needs no camera, display or model downloads: detectors and PyAutoGUI a
 - **Right click fires when you pinch left (or the other way round)**: lower `hand.right_pinch_threshold_px`; the closer finger already wins, but a loose hand can bring both close to the thumb.
 - **Control pauses by itself**: raise `hand.pause_hold_s`, switch to `hand.pause_gesture = "fist"`, or turn it off with `"none"`.
 - **LLM Test Connection fails**: Ollama and LM Studio must be running (`ollama serve`; LM Studio's *Local Server* tab) and the model name must be one they have loaded. Cloud providers need their key; a key typed into the GUI is used for that session only.
+- **Built-in LLM says `llama-cpp-python` is missing**: `pip install -e ".[local-llm]"` (needs a prebuilt wheel or a C/C++ compiler). If the model cannot be downloaded (offline, proxy), download the `.gguf` shown in the message manually and set `llm.model_path`.
+- **Objects / pose do not appear**: their small models download on first use; a failure (no network) is listed in the GUI's Engine tab. Point `mediapipe.object_model_path` / `pose_model_path` at local files for offline use.
+- **Per-app profiles do nothing on Linux**: they need X11 with `xdotool` or `xprop`; Wayland hides the focused window.
 - **`open-ai-hci gui` says tkinter is missing**: reinstall Python with *tcl/tk* (python.org installer) or `sudo apt install python3-tk`.
 
 ## Contributing

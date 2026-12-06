@@ -34,6 +34,9 @@ __all__ = [
     "HandConfig",
     "FaceConfig",
     "PoseConfig",
+    "ObjectConfig",
+    "AppsConfig",
+    "WebSocketConfig",
     "SmoothingConfig",
     "MouseConfig",
     "ScreenConfig",
@@ -44,6 +47,7 @@ __all__ = [
     "LLMConfig",
     "LLM_ACTIONS",
     "LLM_PROVIDER_DEFAULTS",
+    "BUILTIN_MODELS",
     "HCIConfig",
     "PROFILES",
     "REFERENCE_WIDTH",
@@ -90,6 +94,17 @@ class HandConfig:
     right_click_cooldown_s: float = 0.5  # minimum time between two right clicks (any source)
     pause_gesture: str = "open_palm"  # "open_palm" | "fist" | "none": hold to pause/resume cursor control
     pause_hold_s: float = 1.0  # how long the pose must be held
+    # --- v0.3: two-hand spatial gestures (opt-in) --------------------------------
+    two_hand_enabled: bool = False  # track both hands: two-hand pinch zoom + two-fist pause override
+    zoom_px_per_step: float = 60.0  # change in the distance between the pinching hands (px at 1280 wide) per zoom step
+    two_fist_pause: bool = True  # (needs two_hand_enabled) both hands closed pauses / resumes at once
+    two_fist_confirm_frames: int = 2  # consecutive processed frames both fists must be seen (debounce, ~70 ms)
+    two_hand_click_delay_s: float = 0.12  # with two hands in view, a single pinch must last this long to click
+
+    @property
+    def hands_wanted(self) -> int:
+        """Number of hands the tracker is asked for (two-hand gestures need 2)."""
+        return max(self.max_hands, 2) if self.two_hand_enabled else self.max_hands
 
 
 @dataclass
@@ -131,6 +146,60 @@ class PoseConfig:
     model_complexity: int = 1  # legacy backend: 0/1/2; tasks backend: lite/full/heavy model
     detection_confidence: float = 0.50
     tracking_confidence: float = 0.50
+    every_n_frames: int = 1  # run the (heavy) model on every Nth processed frame, reuse the last result in between
+
+
+@dataclass
+class ObjectConfig:
+    """Background object detection with MediaPipe's ObjectDetector (``efficientdet_lite0``). Off by default.
+
+    The model (about 7 MB) is downloaded once to ``~/.cache/open_ai_hci/models`` like the hand / face / pose models.
+    ``ignore_labels`` drops categories you do not care about (the person in front of the camera, by default).
+    """
+
+    enabled: bool = False
+    max_results: int = 5
+    score_threshold: float = 0.40
+    every_n_frames: int = 3  # object detection is the heaviest model: run it on every 3rd processed frame
+    ignore_labels: list[str] = field(default_factory=lambda: ["person"])
+    allow_labels: list[str] = field(default_factory=list)  # empty = every category
+
+
+@dataclass
+class AppsConfig:
+    """Per-application profiles (``open_ai_hci/processors/app_context.py``). Off by default.
+
+    ``profiles`` maps a **name** to a dict with these optional keys::
+
+        match:     "chrome"                   # or a list; case-insensitive substring of the app / window title
+        bindings:  {"gesture_peace": "alt+left", "zoom_in": "ctrl+plus"}   # event name -> hotkey
+        overrides: {"hand.pinch_threshold_px": 55, "smoothing.alpha": 0.3}  # temporary config changes
+
+    The first profile whose ``match`` fits the active window wins; ``default_profile`` (a profile name) applies
+    when none does. With ``match`` missing the profile name itself is the pattern (``chrome: {...}``).
+    """
+
+    enabled: bool = False
+    poll_s: float = 0.5  # how often the active window is checked
+    default_profile: str = ""
+    profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class WebSocketConfig:
+    """WebSocket bridge for Unity / Unreal / Godot / browsers (``pip install "open-ai-hci[ai]"``). Off by default.
+
+    Listens on ``host`` (loopback by default: nothing outside this computer can connect; there is no authentication,
+    so only change it on a network you trust). ``stream_landmarks`` also sends the per-frame hand / pose / object data
+    that the browser skeleton demo and the Unity receiver draw. ``events`` empty = the standard list.
+    """
+
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 8765
+    stream_landmarks: bool = True
+    max_stream_hz: float = 30.0
+    events: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -159,6 +228,7 @@ class MouseConfig:
     right_click_on_pinch: bool = True  # honour "right_click" events (middle pinch / AI gesture)
     right_click_on_flick: bool = False  # v0.1 behaviour: click on every "head_flick" event
     handle_intents: bool = True  # react to "intent" events (voice / VLM / LLM agent)
+    zoom_with_ctrl_wheel: bool = True  # two-hand pinch zoom ("zoom" events) = Ctrl + mouse wheel
 
 
 @dataclass
@@ -205,6 +275,7 @@ class MediaPipeConfig:
     hand_model_path: str | None = None
     face_model_path: str | None = None
     pose_model_path: str | None = None
+    object_model_path: str | None = None
 
 
 @dataclass
@@ -233,6 +304,7 @@ class VoiceConfig:
 
 #: Default provider endpoints / models / key environment variables (see ``processors/ai/llm_router.py``).
 LLM_PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
+    "builtin": {"base_url": "", "model": "qwen2.5-0.5b", "key_env": ""},
     "ollama": {"base_url": "http://localhost:11434/v1", "model": "llama3.2", "key_env": ""},
     "lmstudio": {"base_url": "http://localhost:1234/v1", "model": "local-model", "key_env": ""},
     "openai_compatible": {"base_url": "http://localhost:8000/v1", "model": "default", "key_env": "OPENAI_API_KEY"},
@@ -245,6 +317,13 @@ LLM_PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     },
 }
 
+#: Models the ``builtin`` provider can download (``llm.model``): key -> (Hugging Face repo, file, approximate MB).
+#: ``"custom"`` (or any ``llm.model_path`` ending in ``.gguf``) uses your own file instead.
+BUILTIN_MODELS: dict[str, tuple[str, str, int]] = {
+    "qwen2.5-0.5b": ("Qwen/Qwen2.5-0.5B-Instruct-GGUF", "qwen2.5-0.5b-instruct-q4_k_m.gguf", 400),
+    "qwen2.5-1.5b": ("Qwen/Qwen2.5-1.5B-Instruct-GGUF", "qwen2.5-1.5b-instruct-q4_k_m.gguf", 980),
+}
+
 #: Actions the router may dispatch unless ``LLMConfig.allowed_actions`` narrows them.
 LLM_ACTIONS: tuple[str, ...] = ("click", "double_click", "right_click", "move", "scroll", "hotkey", "press", "type", "say")
 
@@ -253,8 +332,9 @@ LLM_ACTIONS: tuple[str, ...] = ("click", "double_click", "right_click", "move", 
 class LLMConfig:
     """Optional LLM intent & action router (no extra dependencies: plain ``urllib``).
 
-    ``provider``: ``"ollama"`` | ``"lmstudio"`` | ``"openai_compatible"`` | ``"openai"`` |
-    ``"anthropic"`` | ``"gemini"``. Leave ``base_url`` / ``model`` empty to use the provider
+    ``provider``: ``"builtin"`` (offline llama.cpp model, ``pip install "open-ai-hci[local-llm]"``) |
+    ``"ollama"`` | ``"lmstudio"`` | ``"openai_compatible"`` | ``"openai"`` | ``"anthropic"`` | ``"gemini"``.
+    For ``builtin``, ``model`` is a key of :data:`BUILTIN_MODELS` (or ``"custom"`` with ``model_path``). Leave ``base_url`` / ``model`` empty to use the provider
     defaults (:data:`LLM_PROVIDER_DEFAULTS`). The API key is read from ``api_key`` or, better,
     from the environment variable named by ``api_key_env`` (default: ``OPENAI_API_KEY``,
     ``ANTHROPIC_API_KEY`` or ``GEMINI_API_KEY``). A cloud provider without a key is disabled
@@ -262,7 +342,7 @@ class LLMConfig:
     """
 
     enabled: bool = False
-    provider: str = "ollama"
+    provider: str = "builtin"
     base_url: str = ""
     model: str = ""
     api_key: str = ""
@@ -280,6 +360,13 @@ class LLMConfig:
     max_actions: int = 5  # actions executed per response
     max_pending: int = 4  # queued requests before new ones are dropped
     dry_run: bool = False  # parse and emit, but mark intents so actions do not execute (see router docs)
+    # --- builtin provider (llama-cpp-python) ---
+    model_path: str = ""  # a local .gguf file (used when set, or when model == "custom")
+    n_ctx: int = 1024  # context window: plenty for the short command prompt, and fast
+    n_threads: int = 0  # 0 = auto (about half of the CPU cores, leaving the rest to the webcam loop)
+    # --- screen-aware context (vision-capable models only) ---
+    include_cursor_crop: bool = False  # send a compressed screenshot region around the cursor with each request
+    cursor_crop_size: int = 512  # side of the square crop in screen px (it is also downscaled to this size)
 
 
 # --------------------------------------------------------------------------- profiles
@@ -331,6 +418,9 @@ class HCIConfig:
     onnx: OnnxConfig = field(default_factory=OnnxConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
+    object: ObjectConfig = field(default_factory=ObjectConfig)
+    apps: AppsConfig = field(default_factory=AppsConfig)
+    websocket: WebSocketConfig = field(default_factory=WebSocketConfig)
     log_level: str = "WARNING"
 
     # ------------------------------------------------------------- construction
@@ -422,6 +512,27 @@ class HCIConfig:
         check(f.flick_axis_ratio > 0, "face.flick_axis_ratio must be positive")
         check(f.flick_cooldown_s >= 0, "face.flick_cooldown_s must be >= 0")
         check(f.blink_min_frames >= 1 and f.blink_max_frames >= f.blink_min_frames, "invalid face.blink_*_frames")
+        check(h.zoom_px_per_step > 0, "hand.zoom_px_per_step must be positive")
+        check(h.two_fist_confirm_frames >= 1, "hand.two_fist_confirm_frames must be >= 1")
+        check(h.two_hand_click_delay_s >= 0, "hand.two_hand_click_delay_s must be >= 0")
+        ob, ap, po = self.object, self.apps, self.pose
+        check(po.every_n_frames >= 1, "pose.every_n_frames must be >= 1")
+        check(ob.max_results >= 1 and ob.every_n_frames >= 1, "object.max_results and object.every_n_frames must be >= 1")
+        check(0.0 <= ob.score_threshold <= 1.0, "object.score_threshold must be within [0, 1]")
+        check(ap.poll_s > 0, "apps.poll_s must be positive")
+        for pname, prof in ap.profiles.items():
+            if not isinstance(prof, dict):
+                check(False, f"apps.profiles.{pname} must be a mapping")
+                continue
+            bad_keys = sorted(set(prof) - {"match", "bindings", "overrides"})
+            check(not bad_keys, f"apps.profiles.{pname} has unknown key(s) {bad_keys}; valid: match, bindings, overrides")
+            check(isinstance(prof.get("bindings", {}), dict) and isinstance(prof.get("overrides", {}), dict),
+                  f"apps.profiles.{pname}.bindings / overrides must be mappings")
+        check(not ap.default_profile or ap.default_profile in ap.profiles, "apps.default_profile must name an existing profile")
+        ws = self.websocket
+        check(0 <= ws.port <= 65535, "websocket.port must be between 0 and 65535")
+        check(bool(ws.host.strip()), "websocket.host must not be empty")
+        check(ws.max_stream_hz >= 0, "websocket.max_stream_hz must be >= 0 (0 = every frame)")
         check(s.kind in ("ema", "one_euro", "kalman", "none"), "smoothing.kind must be ema|one_euro|kalman|none")
         check(0.0 < s.alpha <= 1.0, "smoothing.alpha must be in (0, 1]")
         check(0.0 <= s.screen_margin < 0.5, "smoothing.screen_margin must be in [0, 0.5)")
@@ -432,6 +543,9 @@ class HCIConfig:
         check(v.mode in ("rules", "llm", "rules_then_llm"), "voice.mode must be rules|llm|rules_then_llm")
         check(m.provider in LLM_PROVIDER_DEFAULTS, f"llm.provider must be one of {', '.join(sorted(LLM_PROVIDER_DEFAULTS))}")
         check(m.timeout_s > 0, "llm.timeout_s must be positive")
+        check(m.n_ctx >= 256 and m.n_threads >= 0, "llm.n_ctx must be >= 256 and llm.n_threads >= 0")
+        check(64 <= m.cursor_crop_size <= 2048, "llm.cursor_crop_size must be within [64, 2048]")
+
         check(0.0 <= m.temperature <= 2.0, "llm.temperature must be within [0, 2]")
         check(m.max_tokens >= 1 and m.max_actions >= 1 and m.max_pending >= 1, "llm.max_tokens/max_actions/max_pending must be >= 1")
         bad = [a for a in m.allowed_actions if a not in LLM_ACTIONS]

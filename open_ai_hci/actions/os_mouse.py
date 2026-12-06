@@ -33,6 +33,7 @@ class OSMouseAction(BaseAction):
     agents (``click``, ``double_click``, ``right_click``, ``scroll_up``, ``scroll_down`` in notches,
     ``scroll`` in LLM units where ~100 is one notch and positive is up, ``move`` to screen pixels).
     Wheel amounts are converted to the platform's units (Windows expects 120 per notch).
+    ``zoom`` events (two-hand pinch zoom, v0.3) become Ctrl + mouse wheel: hands apart zooms in.
 
     Safety:
         * PyAutoGUI's **failsafe** is on by default: slam the *physical* mouse into a screen
@@ -41,6 +42,7 @@ class OSMouseAction(BaseAction):
         * Targets are clamped to ``clamp_margin`` px inside the screen so a hand at the edge
           of the camera view cannot trip the failsafe by accident.
         * A held button is always released on shutdown.
+        * ``zoom`` events (two-hand pinch zoom) become Ctrl + mouse wheel (``MouseConfig.zoom_with_ctrl_wheel``).
 
     Args:
         config: Overrides ``engine.config.mouse``.
@@ -107,6 +109,8 @@ class OSMouseAction(BaseAction):
             subs["head_flick"] = self._on_flick
         if self.cfg.handle_intents:
             subs["intent"] = self._on_intent
+        if self.cfg.zoom_with_ctrl_wheel:
+            subs["zoom"] = self._on_zoom
         return subs
 
     def reconfigure(self) -> None:
@@ -198,6 +202,21 @@ class OSMouseAction(BaseAction):
         if value == 0 and notches != 0:
             value = 1 if notches > 0 else -1
         return value
+
+    def _on_zoom(self, event: Event) -> None:
+        """Two-hand pinch zoom: Ctrl + mouse wheel (hands apart = wheel up = zoom in)."""
+        steps = int(event.get("steps", 0) or 0)
+        if steps == 0:
+            return
+        if not self._safe(self._pag.keyDown, "ctrl"):
+            return
+        try:
+            self._safe(self._pag.scroll, self._wheel(steps))
+        finally:  # never leave Ctrl stuck down, even if the failsafe fired
+            try:
+                self._pag.keyUp("ctrl")
+            except Exception:  # pragma: no cover - best effort
+                pass
 
     def _on_scroll(self, event: Event) -> None:
         self._safe(self._pag.scroll, self._wheel(float(event.amount)))

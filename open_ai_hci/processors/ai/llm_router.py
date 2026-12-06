@@ -14,6 +14,8 @@ Zero extra dependencies: every provider talks plain HTTPS/HTTP through :mod:`url
 Providers (``LLMConfig.provider``):
 
 ====================  ===================================  ============================
+``builtin``           in-process ``llama-cpp-python``      none: an offline GGUF model, downloaded
+                      (``open-ai-hci[local-llm]``)         once to ``~/.cache/open_ai_hci/llm``
 ``ollama``            ``http://localhost:11434/v1``        no key (native ``/api/chat`` if the
                                                            base URL has no ``/v1`` suffix)
 ``lmstudio``          ``http://localhost:1234/v1``         no key
@@ -47,6 +49,8 @@ Events emitted: ``llm_response`` (``request``, ``actions``, ``rejected``, ``repl
 """
 from __future__ import annotations
 
+import base64
+import importlib.util
 import ipaddress
 import json
 import logging
@@ -63,6 +67,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..._llm_models import GGUFUnavailableError, cached_model_path, ensure_gguf
 from ...actions.os_keyboard import parse_hotkey
 from ...config import LLM_ACTIONS, LLM_PROVIDER_DEFAULTS, LLMConfig
 from ...types import FrameContext
@@ -78,6 +83,7 @@ __all__ = [
     "OllamaProvider",
     "AnthropicProvider",
     "GeminiProvider",
+    "BuiltinProvider",
     "make_provider",
     "resolve_api_key",
     "LLMAction",
@@ -181,6 +187,7 @@ class LLMProvider:
 
     name = "llm"
     needs_key = False
+    supports_image = False  # True when chat() can attach a screenshot (the model must be vision-capable)
 
     def __init__(
         self,
@@ -200,8 +207,11 @@ class LLMProvider:
         self.timeout_s, self.temperature, self.max_tokens = timeout_s, temperature, max_tokens
 
     # ---- to implement
-    def chat(self, system: str, user: str, *, json_mode: bool = True) -> str:  # pragma: no cover - interface
+    def chat(self, system: str, user: str, *, json_mode: bool = True, image: bytes | None = None) -> str:  # pragma: no cover
         raise NotImplementedError
+
+    def close(self) -> None:
+        """Release resources (the builtin provider frees its model). Default: nothing to do."""
 
     def ping(self) -> str:  # pragma: no cover - interface
         raise NotImplementedError
@@ -238,6 +248,10 @@ class LLMProvider:
         raise LLMError(f"{self.name}: HTTP {status}. {self._redact(detail)}".strip())
 
 
+def _b64(image: bytes) -> str:
+    return base64.b64encode(image).decode("ascii")
+
+
 def _error_text(data: Any) -> str:
     """Pull a short human message out of the usual ``{"error": {"message": ...}}`` shapes."""
     if isinstance(data, dict):
@@ -253,6 +267,7 @@ class OpenAICompatibleProvider(LLMProvider):
     """``POST {base}/chat/completions``: OpenAI, LM Studio, Ollama's ``/v1``, vLLM, llama.cpp server, ..."""
 
     name = "openai-compatible"
+    supports_image = True
 
     def _headers(self) -> dict[str, str]:
         h = super()._headers()
@@ -260,10 +275,16 @@ class OpenAICompatibleProvider(LLMProvider):
             h["Authorization"] = f"Bearer {self._api_key}"
         return h
 
-    def chat(self, system: str, user: str, *, json_mode: bool = True) -> str:
+    def chat(self, system: str, user: str, *, json_mode: bool = True, image: bytes | None = None) -> str:
+        content: Any = user
+        if image is not None:
+            content = [
+                {"type": "text", "text": user},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_b64(image)}"}},
+            ]
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "stream": False,
@@ -305,12 +326,15 @@ class OllamaProvider(OpenAICompatibleProvider):
     def _root(self) -> str:
         return self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
 
-    def chat(self, system: str, user: str, *, json_mode: bool = True) -> str:
+    def chat(self, system: str, user: str, *, json_mode: bool = True, image: bytes | None = None) -> str:
         if not self._native:
-            return super().chat(system, user, json_mode=json_mode)
+            return super().chat(system, user, json_mode=json_mode, image=image)
+        user_msg: dict[str, Any] = {"role": "user", "content": user}
+        if image is not None:
+            user_msg["images"] = [_b64(image)]
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "messages": [{"role": "system", "content": system}, user_msg],
             "stream": False,
             "options": {"temperature": self.temperature, "num_predict": self.max_tokens},
         }
@@ -340,6 +364,7 @@ class AnthropicProvider(LLMProvider):
 
     name = "anthropic"
     needs_key = True
+    supports_image = True
     API_VERSION = "2023-06-01"
 
     def _headers(self) -> dict[str, str]:
@@ -348,13 +373,19 @@ class AnthropicProvider(LLMProvider):
         h["anthropic-version"] = self.API_VERSION
         return h
 
-    def chat(self, system: str, user: str, *, json_mode: bool = True) -> str:
+    def chat(self, system: str, user: str, *, json_mode: bool = True, image: bytes | None = None) -> str:
+        content: Any = user
+        if image is not None:
+            content = [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _b64(image)}},
+                {"type": "text", "text": user},
+            ]
         payload = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
             "system": system,
-            "messages": [{"role": "user", "content": user}],
+            "messages": [{"role": "user", "content": content}],
         }
         status, data = self._request("POST", f"{self.base_url}/v1/messages", payload)
         data = self._check(status, data)
@@ -375,19 +406,23 @@ class GeminiProvider(LLMProvider):
 
     name = "gemini"
     needs_key = True
+    supports_image = True
 
     def _headers(self) -> dict[str, str]:
         h = super()._headers()
         h["x-goog-api-key"] = self._api_key
         return h
 
-    def chat(self, system: str, user: str, *, json_mode: bool = True) -> str:
+    def chat(self, system: str, user: str, *, json_mode: bool = True, image: bytes | None = None) -> str:
         gen: dict[str, Any] = {"temperature": self.temperature, "maxOutputTokens": self.max_tokens}
         if json_mode:
             gen["responseMimeType"] = "application/json"
+        parts: list[dict[str, Any]] = [{"text": user}]
+        if image is not None:
+            parts.insert(0, {"inline_data": {"mime_type": "image/jpeg", "data": _b64(image)}})
         payload = {
             "systemInstruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": [{"text": user}]}],
+            "contents": [{"role": "user", "parts": parts}],
             "generationConfig": gen,
         }
         model = self.model if self.model.startswith("models/") else f"models/{self.model}"
@@ -408,7 +443,196 @@ class GeminiProvider(LLMProvider):
         return "Gemini API reachable, key accepted"
 
 
+def action_schema(cfg: LLMConfig) -> dict[str, Any]:
+    """JSON schema of ``{"actions": [...]}`` used to constrain the builtin model's sampling.
+
+    Constrained decoding (llama.cpp grammar) makes even a 0.5B model emit well-formed actions; the output is
+    still validated by :func:`parse_actions` afterwards.
+    """
+    allowed = [a for a in LLM_ACTIONS if a in cfg.allowed_actions] + ["none"]
+    number = {"type": "number"}
+    return {
+        "type": "object",
+        "properties": {
+            "actions": {
+                "type": "array",
+                "maxItems": cfg.max_actions,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": allowed},
+                        "keys": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+                        "key": {"type": "string"},
+                        "text": {"type": "string"},
+                        "amount": number,
+                        "x": number,
+                        "y": number,
+                        "dx": number,
+                        "dy": number,
+                    },
+                    "required": ["action"],
+                },
+            }
+        },
+        "required": ["actions"],
+    }
+
+
+def _auto_threads() -> int:
+    """About half of the logical cores (leave the rest to the webcam loop), between 1 and 8."""
+    return max(1, min(8, (os.cpu_count() or 2) // 2))
+
+
+class BuiltinProvider(LLMProvider):
+    """Offline micro-LLM through ``llama-cpp-python``: no server, no key, no network after the first download.
+
+    The GGUF model (default ``Qwen2.5-0.5B-Instruct`` q4_k_m, about 400 MB) is fetched once into
+    ``~/.cache/open_ai_hci/llm/``. It is loaded lazily, the first time :meth:`chat` / :meth:`ensure_ready`
+    runs, which is always on the router's background thread (or the GUI's worker thread), never in the
+    60 FPS loop. Generation is constrained to the JSON action schema, ``n_ctx`` defaults to 1024 and the
+    thread count is tuned to the machine.
+
+    Args:
+        model: Key of :data:`~open_ai_hci.config.BUILTIN_MODELS` (``"qwen2.5-0.5b"``, ``"qwen2.5-1.5b"``) or ``"custom"``.
+        model_path: A local ``.gguf`` file (overrides ``model``).
+        n_ctx / n_threads: llama.cpp settings (``n_threads=0`` = auto).
+        action_schema: JSON schema for constrained decoding (``None`` = plain ``json_object`` mode).
+        llama_factory: ``callable(**kwargs) -> Llama``; default imports ``llama_cpp.Llama``. Tests inject fakes.
+        fetch: ``callable(model, model_path, progress=...) -> Path``; default :func:`~open_ai_hci._llm_models.ensure_gguf`.
+    """
+
+    name = "builtin"
+    supports_image = False
+
+    def __init__(
+        self,
+        model: str = "qwen2.5-0.5b",
+        model_path: str = "",
+        *,
+        n_ctx: int = 1024,
+        n_threads: int = 0,
+        temperature: float = 0.0,
+        max_tokens: int = 256,
+        schema: dict[str, Any] | None = None,
+        llama_factory: Callable[..., Any] | None = None,
+        fetch: Callable[..., Any] | None = None,
+        cache: str | None = None,
+    ) -> None:
+        super().__init__("", model or "qwen2.5-0.5b", temperature=temperature, max_tokens=max_tokens)
+        self.model_path = model_path
+        self.n_ctx = n_ctx
+        self.n_threads = n_threads or _auto_threads()
+        self.schema = schema
+        self._factory = llama_factory
+        self._fetch = fetch or ensure_gguf
+        self._cache = cache
+        self._llm: Any = None
+        self._lock = threading.RLock()  # llama.cpp contexts are not thread-safe: load / generate one at a time
+        self.last_load_s = 0.0
+
+    def __repr__(self) -> str:
+        return f"BuiltinProvider(model={self.model!r}, loaded={self._llm is not None}, n_ctx={self.n_ctx}, n_threads={self.n_threads})"
+
+    @property
+    def loaded(self) -> bool:
+        return self._llm is not None
+
+    def is_downloaded(self) -> bool:
+        """``True`` when the model file is already on disk (the next load is offline)."""
+        try:
+            return cached_model_path(self.model, self.model_path, self._cache) is not None
+        except GGUFUnavailableError:
+            return False
+
+    def ensure_ready(self, progress: Callable[[int, int], None] | None = None) -> str:
+        """Download (first use) and load the model. Blocking: call from a worker thread. Returns a status line."""
+        with self._lock:
+            if self._llm is not None:
+                return f"{self.model} is loaded"
+            try:
+                path = self._fetch(self.model, self.model_path, cache=self._cache, progress=progress)
+            except GGUFUnavailableError as exc:
+                raise LLMUnavailable(str(exc)) from None
+            factory = self._factory or _llama_class()
+            t0 = time.perf_counter()
+            try:
+                self._llm = factory(model_path=str(path), n_ctx=self.n_ctx, n_threads=self.n_threads, verbose=False)
+            except Exception as exc:
+                raise LLMError(f"builtin: could not load {os.path.basename(str(path))}: {type(exc).__name__}: {exc}") from None
+            self.last_load_s = time.perf_counter() - t0
+            logger.info("Built-in LLM loaded in %.1fs (%s, n_ctx=%d, n_threads=%d)", self.last_load_s, path, self.n_ctx, self.n_threads)
+            return f"{self.model} loaded in {self.last_load_s:.1f}s"
+
+    def chat(self, system: str, user: str, *, json_mode: bool = True, image: bytes | None = None) -> str:
+        self.ensure_ready()
+        kwargs: dict[str, Any] = {
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+        }
+        with self._lock:
+            try:
+                if json_mode:
+                    fmt: dict[str, Any] = {"type": "json_object"}
+                    if self.schema is not None:
+                        fmt["schema"] = self.schema
+                    try:
+                        out = self._llm.create_chat_completion(response_format=fmt, **kwargs)
+                    except (TypeError, ValueError):  # a llama-cpp-python that rejects "schema": plain JSON mode
+                        if self.schema is None:
+                            raise
+                        out = self._llm.create_chat_completion(response_format={"type": "json_object"}, **kwargs)
+                else:
+                    out = self._llm.create_chat_completion(**kwargs)
+            except Exception as exc:  # e.g. prompt longer than n_ctx
+                raise LLMError(f"builtin: generation failed: {type(exc).__name__}: {str(exc)[:200]}") from None
+        try:
+            content = out["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise LLMError("builtin: unexpected response shape (no choices[0].message.content)") from None
+        return content if isinstance(content, str) else json.dumps(content)
+
+    def ping(self) -> str:
+        """For *Test Connection*: the model must already be downloaded; loads it and runs a one-token generation."""
+        if not self.is_downloaded():
+            raise LLMError(f"builtin: the {self.model} model is not downloaded yet. Use Download / Load Model first.")
+        status = self.ensure_ready()
+        with self._lock:
+            try:
+                self._llm.create_chat_completion(messages=[{"role": "user", "content": "hi"}], max_tokens=1, temperature=0.0)
+            except Exception as exc:
+                raise LLMError(f"builtin: test generation failed: {type(exc).__name__}: {str(exc)[:200]}") from None
+        return f"Offline model ready ({status}), no server needed"
+
+    def close(self) -> None:
+        with self._lock:
+            llm, self._llm = self._llm, None
+        closer = getattr(llm, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:  # pragma: no cover - best effort
+                pass
+
+
+def _llama_class() -> Callable[..., Any]:
+    """Import ``llama_cpp.Llama`` lazily (so the core never needs it)."""
+    try:
+        from llama_cpp import Llama
+    except ImportError as exc:  # pragma: no cover - guarded by make_provider
+        raise LLMUnavailable(_LLAMA_HINT) from exc
+    return Llama  # type: ignore[no-any-return]
+
+
+_LLAMA_HINT = (
+    "The built-in offline LLM needs llama-cpp-python. Install it with:  pip install \"open-ai-hci[local-llm]\"  "
+    "(or: pip install llama-cpp-python huggingface-hub). Windows without a C++ compiler: pip install llama-cpp-python "
+    "--prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu"
+)
+
+
 _PROVIDER_CLASSES: dict[str, type[LLMProvider]] = {
+    "builtin": BuiltinProvider,
     "ollama": OllamaProvider,
     "lmstudio": OpenAICompatibleProvider,
     "openai_compatible": OpenAICompatibleProvider,
@@ -419,8 +643,16 @@ _PROVIDER_CLASSES: dict[str, type[LLMProvider]] = {
 _CLOUD = {"openai", "anthropic", "gemini"}
 
 
-def make_provider(cfg: LLMConfig, *, http: HTTPFn | None = None, env: Mapping[str, str] | None = None) -> LLMProvider:
+def make_provider(
+    cfg: LLMConfig,
+    *,
+    http: HTTPFn | None = None,
+    env: Mapping[str, str] | None = None,
+    builtin: Mapping[str, Any] | None = None,
+) -> LLMProvider:
     """Build the provider described by ``cfg``.
+
+    ``builtin`` passes extra keyword arguments (``llama_factory``, ``fetch``, ``cache``) to :class:`BuiltinProvider`.
 
     Raises:
         LLMUnavailable: unknown provider, malformed URL, a cloud provider without an API key, or an
@@ -429,6 +661,17 @@ def make_provider(cfg: LLMConfig, *, http: HTTPFn | None = None, env: Mapping[st
     if cfg.provider not in _PROVIDER_CLASSES:
         raise LLMUnavailable(f"Unknown LLM provider {cfg.provider!r}")
     defaults = LLM_PROVIDER_DEFAULTS[cfg.provider]
+    if cfg.provider == "builtin":
+        extra = dict(builtin or {})
+        if "llama_factory" not in extra and importlib.util.find_spec("llama_cpp") is None:
+            raise LLMUnavailable(_LLAMA_HINT)
+        model = cfg.model.strip() or defaults["model"]
+        if cfg.model_path.strip() and not cfg.model.strip():
+            model = "custom"
+        return BuiltinProvider(
+            model, cfg.model_path, n_ctx=cfg.n_ctx, n_threads=cfg.n_threads, temperature=cfg.temperature,
+            max_tokens=cfg.max_tokens, schema=action_schema(cfg), **extra,
+        )
     base = (cfg.base_url.strip() or defaults["base_url"]).rstrip("/")
     model = cfg.model.strip() or defaults["model"]
     parsed = urllib.parse.urlparse(base)
@@ -452,8 +695,11 @@ def _norm_keys(keys: Any) -> tuple[str, ...]:
     return tuple(_ALIASES.get(k, k) for k in parse_hotkey(keys))
 
 
-def build_system_prompt(cfg: LLMConfig, screen: tuple[int, int] | None = None) -> str:
-    """The instructions sent as the system prompt (JSON-only action protocol + the user's saved snippets)."""
+def build_system_prompt(cfg: LLMConfig, screen: tuple[int, int] | None = None, *, has_image: bool = False) -> str:
+    """The instructions sent as the system prompt (JSON-only action protocol + the user's saved snippets).
+
+    ``has_image`` adds a note about the attached screenshot (see ``LLMConfig.include_cursor_crop``).
+    """
     mod = "command" if sys.platform == "darwin" else "ctrl"
     allowed = [a for a in LLM_ACTIONS if a in cfg.allowed_actions] + ["none"]
     forms = {
@@ -477,6 +723,7 @@ def build_system_prompt(cfg: LLMConfig, screen: tuple[int, int] | None = None) -
         f"The platform's main modifier key is '{mod}'. Use lower-case key names (ctrl, shift, alt, win, command, enter, esc, tab, left, right, ...).",
         "The context JSON gives the pointer position, the screen size and the current hand gesture; use it to resolve words like 'this' or 'here'.",
         "The pointer is already where the user's hand is; prefer click / hotkey / scroll over move.",
+        "If the context lists 'objects', they were seen by the webcam around the user (they are not on the screen).",
         "Examples:",
     ]
     if "hotkey" in allowed:
@@ -491,6 +738,8 @@ def build_system_prompt(cfg: LLMConfig, screen: tuple[int, int] | None = None) -
     if "type" in allowed and cfg.user_context:
         lines.append("The user's saved snippets (use them verbatim for requests like 'type my email signature'):")
         lines += [f"  {k} = {json.dumps(v)}" for k, v in cfg.user_context.items()]
+    if has_image:
+        lines.append("An image of the screen region around the pointer is attached; the pointer is at its centre. Use it to resolve 'this' / 'that'.")
     if screen:
         lines.append(f"Screen size: {screen[0]}x{screen[1]} pixels.")
     if cfg.system_prompt.strip():
@@ -691,6 +940,8 @@ class LLMRouter(BaseProcessor):
         http: Injectable HTTP function for the built-in providers.
         env: Environment mapping used to find API keys (default ``os.environ``).
         strict: Raise from ``setup()`` when the provider is unusable instead of degrading.
+        capture: ``callable(x, y, size, screen) -> jpeg bytes | None`` for ``llm.include_cursor_crop`` (default: Pillow's ImageGrab).
+        builtin: Extra keyword arguments for :class:`BuiltinProvider` (``llama_factory``, ``fetch``, ``cache``): for tests.
 
     Use :meth:`submit` from anywhere (a voice processor, a text box, your own code); the answer arrives
     as events on the next processed frame. :meth:`route` is the blocking variant for scripts.
@@ -706,11 +957,18 @@ class LLMRouter(BaseProcessor):
         http: HTTPFn | None = None,
         env: Mapping[str, str] | None = None,
         strict: bool = False,
+        capture: Callable[..., bytes | None] | None = None,
+        builtin: Mapping[str, Any] | None = None,
     ) -> None:
         self._cfg = config
         self._provider_arg = provider
         self._http = http
         self._env = env
+        self._capture = capture
+        self._builtin = builtin
+        self._notices: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._warned_image = False
+        self.status = ""  # last status line of the builtin model ("loading ...", "ready ...")
         self.strict = strict
         self.provider: LLMProvider | None = None
         self.available = False
@@ -745,25 +1003,84 @@ class LLMRouter(BaseProcessor):
         if self._worker is None or not self._worker.is_alive():
             self._worker = threading.Thread(target=self._work, name="open-ai-hci-llm", daemon=True)
             self._worker.start()
+        self._start_warmup()
 
     def close(self) -> None:
         worker, self._worker = self._worker, None
         if worker is not None:
             self._jobs.put(None)
             worker.join(timeout=1.0)
+        if self.provider is not None and self._provider_arg is None:
+            self.provider.close()
 
     def reconfigure(self) -> None:
-        """Rebuild the provider after the configuration changed (called by ``engine.apply_config``)."""
+        """Rebuild the provider after the configuration changed (called by ``engine.apply_config``).
+
+        An unchanged built-in provider keeps its loaded model (no 400 MB reload when only a slider moved).
+        """
+        old = self.provider
+        if isinstance(old, BuiltinProvider) and self._provider_arg is None and self._same_builtin(old):
+            old.temperature, old.max_tokens, old.schema = self.cfg.temperature, self.cfg.max_tokens, action_schema(self.cfg)
+            return
         self._build_provider()
+        if old is not None and old is not self.provider and self._provider_arg is None:
+            old.close()
+        self._start_warmup()
+
+    def _same_builtin(self, p: BuiltinProvider) -> bool:
+        c = self.cfg
+        return (
+            c.provider == "builtin" and p.model == (c.model.strip() or "qwen2.5-0.5b") and p.model_path == c.model_path
+            and p.n_ctx == c.n_ctx and (c.n_threads in (0, p.n_threads))
+        )
 
     def _build_provider(self) -> None:
         try:
-            self.provider = self._provider_arg or make_provider(self.cfg, http=self._http, env=self._env)
+            self.provider = self._provider_arg or make_provider(self.cfg, http=self._http, env=self._env, builtin=self._builtin)
             self.available, self.unavailable_reason = True, ""
             logger.info("LLM router ready: %r", self.provider)
         except LLMError as exc:
             self.provider, self.available, self.unavailable_reason = None, False, str(exc)
             logger.warning("LLM router disabled: %s", exc)
+
+    # ------------------------------------------------------------------ builtin model warm-up
+    def _post_status(self, state: str, message: str, progress: float | None = None) -> None:
+        self.status = message
+        self._notices.put({"state": state, "message": message, "progress": progress})
+
+    def _start_warmup(self) -> None:
+        """Download / load the builtin model on the worker thread so the first command is instant."""
+        if isinstance(self.provider, BuiltinProvider):
+            self._jobs.put(_Job("", "warmup", {}))
+
+    def warm_up(self) -> bool:
+        """Start (or repeat) the download / load of the built-in model on the worker thread (the GUI's Download / Load Model).
+
+        Returns ``False`` when the active provider is not the built-in one.
+        """
+        if not isinstance(self.provider, BuiltinProvider):
+            return False
+        self._start_warmup()
+        return True
+
+    def _warm(self, provider: BuiltinProvider) -> None:
+        last = [-1]
+
+        def progress(done: int, total: int) -> None:
+            if total > 0 and int(done * 10 / total) != last[0]:
+                last[0] = int(done * 10 / total)
+                self._post_status("downloading", f"Downloading {provider.model}: {last[0] * 10}%", done / total)
+
+        if not provider.is_downloaded():
+            self._post_status("downloading", f"Downloading {provider.model} (one-time)...", 0.0)
+        elif not provider.loaded:
+            self._post_status("loading", f"Loading {provider.model}...")
+        try:
+            message = provider.ensure_ready(progress=progress)
+        except LLMError as exc:
+            self._post_status("error", str(exc))
+        else:
+            self._post_status("ready", message, 1.0)
 
     # ------------------------------------------------------------------ inputs
     def process(self, ctx: FrameContext) -> None:
@@ -775,6 +1092,9 @@ class LLMRouter(BaseProcessor):
             "pinching": ctx.pinch_status == "HOLDING CLICK",
             "paused": ctx.paused,
         }
+        objects = getattr(ctx, "objects", None)
+        if objects:
+            self._context["objects"] = [f"{o.label} ({o.score:.0%})" for o in objects[:5]]
         self.drain()
 
     def submit(self, text: str, source: str = "text", context: Mapping[str, Any] | None = None) -> bool:
@@ -820,6 +1140,10 @@ class LLMRouter(BaseProcessor):
             job = self._jobs.get()
             if job is None:
                 return
+            if job.source == "warmup":
+                if isinstance(self.provider, BuiltinProvider):
+                    self._warm(self.provider)
+                continue
             try:
                 self._results.put(self._ask(job))
             except Exception as exc:  # pragma: no cover - _ask already converts errors
@@ -837,7 +1161,13 @@ class LLMRouter(BaseProcessor):
             return LLMResult(job, error=self.unavailable_reason or "LLM router is not available")
         try:
             screen = self._screen
-            reply = provider.chat(build_system_prompt(cfg, screen), build_user_prompt(job.text, job.context), json_mode=cfg.json_mode)
+            image = self._crop(provider, job)
+            kwargs: dict[str, Any] = {"json_mode": cfg.json_mode}
+            if image is not None:
+                kwargs["image"] = image  # only passed when there is one, so custom text-only providers keep working
+            reply = provider.chat(
+                build_system_prompt(cfg, screen, has_image=image is not None), build_user_prompt(job.text, job.context), **kwargs
+            )
             actions, rejected, say = parse_actions(reply, cfg)
         except LLMError as exc:
             return LLMResult(job, error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000)
@@ -845,10 +1175,36 @@ class LLMRouter(BaseProcessor):
             return LLMResult(job, error=f"Could not understand the model's answer: {exc}", latency_ms=(time.perf_counter() - t0) * 1000)
         return LLMResult(job, actions, rejected, say, latency_ms=(time.perf_counter() - t0) * 1000)
 
+    def _crop(self, provider: LLMProvider, job: _Job) -> bytes | None:
+        """JPEG of the screen around the pointer (background thread), if enabled and the provider can use it."""
+        cfg = self.cfg
+        if not cfg.include_cursor_crop:
+            return None
+        if not provider.supports_image:
+            if not self._warned_image:
+                self._warned_image = True
+                logger.warning("llm.include_cursor_crop is on, but the %s provider cannot take images; sending text only", provider.name)
+            return None
+        cursor = job.context.get("cursor")
+        if not isinstance(cursor, Mapping):
+            return None
+        from ...screen_capture import capture_cursor_crop
+
+        grab = self._capture or capture_cursor_crop
+        return grab(cursor["x"], cursor["y"], cfg.cursor_crop_size, self._screen)
+
     # ------------------------------------------------------------------ outputs
     def drain(self) -> int:
         """Emit the events for every finished answer. Called every frame; returns how many were handled."""
         handled = 0
+        while True:
+            try:
+                note = self._notices.get_nowait()
+            except queue.Empty:
+                break
+            handled += 1
+            self.emit("llm_status", **note)
+            self.emit("alert", text=str(note["message"])[:80])
         while True:
             try:
                 res = self._results.get_nowait()
