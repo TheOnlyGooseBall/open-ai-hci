@@ -97,7 +97,7 @@ def test_example_04_wires_the_onnx_gesture_pipeline(bare_engine):
     events = []
     hci.on("right_click", events.append)
     pag = FakePyAutoGUI()
-    hci.add_action(OSMouseAction(pyautogui_module=pag))
+    hci.add_action(OSMouseAction(pyautogui_module=pag, wheel_unit=1))
     hci.sensors.clear()  # no camera / MediaPipe model download in the test
     hci.config.screen.width, hci.config.screen.height = 1920, 1080
     hci.setup()

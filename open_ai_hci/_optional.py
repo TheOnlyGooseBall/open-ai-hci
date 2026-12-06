@@ -24,6 +24,9 @@ _OPTIONAL: dict[str, tuple[str, str]] = {
     "yaml": ("pyyaml", "yaml"),
     "sklearn": ("scikit-learn", "train"),
     "skl2onnx": ("skl2onnx", "train"),
+    "llama_cpp": ("llama-cpp-python", "local-llm"),
+    "huggingface_hub": ("huggingface-hub", "local-llm"),
+    "PIL": ("pillow", "vision"),
 }
 
 

@@ -15,8 +15,11 @@ class HandSensor(BaseSensor):
     """Tracks up to ``HandConfig.max_hands`` hands and normalises their landmarks.
 
     Fills ``ctx.hands`` with :class:`~open_ai_hci.types.HandData` (21 normalised
-    landmarks each). The hand selected by ``HandConfig.primary`` is placed first,
-    so ``ctx.hand`` is the one that drives the cursor and pinch gestures.
+    landmarks each, ``handedness`` explicitly ``"Left"`` or ``"Right"`` as the user sees
+    their hands). The hand selected by ``HandConfig.primary`` is placed first,
+    so ``ctx.hand`` is the one that drives the cursor and pinch gestures. With
+    ``two_hand_enabled`` (or ``max_hands = 2``) both hands are tracked; if ``primary`` is
+    ``"first"`` the **Right** hand then drives the cursor, so it does not swap between frames.
 
     Emits ``hand_detected`` / ``hand_lost`` when the first hand appears / the
     last one disappears.
@@ -33,6 +36,8 @@ class HandSensor(BaseSensor):
         super().__init__()
         self._cfg = config
         self._backend = backend
+        self._own_backend = backend is None
+        self._built_for = 0
 
     @property
     def cfg(self) -> HandConfig:
@@ -41,6 +46,17 @@ class HandSensor(BaseSensor):
     def setup(self) -> None:
         if self._backend is None:
             self._backend = create_hand_backend(self.cfg, self.config.mediapipe)
+            self._own_backend = True
+        self._built_for = self.cfg.hands_wanted
+
+    def reconfigure(self) -> None:
+        """Re-create the tracker when the number of tracked hands changed (the engine calls this under its pipeline lock)."""
+        if not self._own_backend or self._backend is None or self._built_for == self.cfg.hands_wanted:
+            return
+        fresh = create_hand_backend(self.cfg, self.config.mediapipe)
+        old, self._backend = self._backend, fresh
+        self._built_for = self.cfg.hands_wanted
+        old.close()
 
     def process(self, ctx: FrameContext) -> None:
         raw = self._backend.detect(ctx.rgb, int(ctx.timestamp * 1000))
@@ -56,6 +72,8 @@ class HandSensor(BaseSensor):
             for i, r in enumerate(raw)
         ]
         primary = self.cfg.primary
+        if primary == "first" and self.cfg.hands_wanted >= 2:
+            primary = "Right"  # a stable cursor hand when both hands are in view
         if primary in ("Left", "Right") and len(hands) > 1:
             hands.sort(key=lambda h: h.handedness != primary)  # stable: primary first
             for i, h in enumerate(hands):

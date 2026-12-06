@@ -28,7 +28,7 @@ def make_engine(hand=(), face=(), pag=None, **kw):
     cfg.screen.width, cfg.screen.height = 1920, 1080
     cfg.camera.frame_skip = 1
     sensors = [HandSensor(backend=FakeHandBackend(hand)), FaceSensor(backend=FakeFaceBackend(face))]
-    actions = [OSMouseAction(pyautogui_module=pag)] if pag is not None else []
+    actions = [OSMouseAction(pyautogui_module=pag, wheel_unit=1)] if pag is not None else []
     return HCIEngine(cfg, sensors=sensors, actions=actions, raise_errors=True, **kw)
 
 
@@ -239,7 +239,7 @@ def test_add_remove_get_and_context_manager():
     mouse = engine.get(OSMouseAction)
     assert mouse is not None and engine.get(HUD) is None
     with engine:
-        extra = engine.add_action(OSMouseAction(pyautogui_module=FakePyAutoGUI()))  # set up immediately
+        extra = engine.add_action(OSMouseAction(pyautogui_module=FakePyAutoGUI(), wheel_unit=1))  # set up immediately
         assert extra._pag is not None and extra._screen == (1920, 1080)
         assert engine.remove(OSMouseAction) == 2
         assert engine.remove(OSMouseAction) == 0

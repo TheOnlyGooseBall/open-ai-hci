@@ -18,14 +18,26 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..config import LLM_PROVIDER_DEFAULTS, HCIConfig
-from ..processors.ai.llm_router import ConnectionResult, LLMRouter, check_connection
+from ..config import BUILTIN_MODELS, LLM_PROVIDER_DEFAULTS, HCIConfig
+from ..processors.ai.llm_router import (
+    BuiltinProvider,
+    ConnectionResult,
+    LLMError,
+    LLMRouter,
+    check_connection,
+    make_provider,
+)
+from .overlay import OverlayOptions, render_live_frame
 
 __all__ = [
     "ProviderChoice",
     "PROVIDERS",
     "FLAGS",
     "SLIDERS",
+    "BUILTIN_CHOICES",
+    "BUILTIN_PROVIDER_LABEL",
+    "GESTURE_EVENTS",
+    "LiveFeed",
     "EngineRunner",
     "ControlPanelModel",
     "provider_by_label",
@@ -52,13 +64,31 @@ def _choice(label: str, key: str, *, cloud: bool, fill_url: bool = True) -> Prov
     return ProviderChoice(label, key, d["base_url"] if fill_url else "", d["model"], cloud)
 
 
+BUILTIN_PROVIDER_LABEL = "Built-in Offline Micro-LLM (No external app)"
+
 PROVIDERS: tuple[ProviderChoice, ...] = (
+    _choice(BUILTIN_PROVIDER_LABEL, "builtin", cloud=False, fill_url=False),
     _choice("Ollama (Local)", "ollama", cloud=False),
     _choice("LM Studio (Local)", "lmstudio", cloud=False),
     _choice("Custom OpenAI-Compatible URL", "openai_compatible", cloud=False, fill_url=False),
     _choice("OpenAI (Cloud)", "openai", cloud=True),
     _choice("Anthropic (Cloud)", "anthropic", cloud=True),
     _choice("Google Gemini (Cloud)", "gemini", cloud=True),
+)
+
+
+#: Model-size dropdown of the built-in provider: (label, ``llm.model`` key).
+BUILTIN_CHOICES: tuple[tuple[str, str], ...] = (
+    ("Qwen2.5-0.5B (Fast, ~400MB)", "qwen2.5-0.5b"),
+    ("Qwen2.5-1.5B (Smarter, ~980MB)", "qwen2.5-1.5b"),
+    ("Custom .gguf file...", "custom"),
+)
+
+#: Events a per-app profile can bind to a hotkey (the GUI's drop-down; any other event name can be typed).
+GESTURE_EVENTS: tuple[str, ...] = (
+    "pinch_start", "pinch_end", "right_click", "drag_start", "scroll_start",
+    "left_hand_pinch_start", "right_hand_pinch_start", "zoom_in", "zoom_out", "zoom_start",
+    "head_flick_left", "head_flick_right", "blink", "control_paused", "control_resumed",
 )
 
 
@@ -86,6 +116,13 @@ FLAGS: dict[str, str] = {
     "hud": "Diagnostic HUD overlay",
     "onnx_enabled": "Use custom ONNX gesture model",
     "llm_enabled": "Enable LLM intent router",
+    "two_hand": "Two-hand gestures (pinch-zoom, two-fist pause)",
+    "apps_enabled": "Switch gesture profiles per application",
+    "websocket": "WebSocket Bridge (Unity / web)",
+    "show_hands": "Show Left/Right Hands",
+    "show_pose": "Show All Body Joints (Pose)",
+    "show_objects": "Detect Background Objects",
+    "show_cursor": "Cursor target & pinch status",
 }
 
 #: Slider name -> (label, minimum, maximum, resolution)
@@ -94,6 +131,69 @@ SLIDERS: dict[str, tuple[str, float, float, float]] = {
     "pinch": ("Pinch Threshold (px at 1280 wide)", 20.0, 80.0, 1.0),
     "onnx_confidence": ("Model confidence threshold", 0.50, 0.95, 0.01),
 }
+
+
+# ------------------------------------------------------------------------------- live camera
+class LiveFeed:
+    """The newest annotated camera frame, for the GUI's **Live Camera View**.
+
+    ``attach(engine)`` subscribes to the engine's ``frame`` event, so frames are only rendered (and the engine only
+    emits them) while a view is open. Drawing happens on the engine thread, on a copy, limited to ``max_hz`` frames
+    per second and shrunk to ``max_width``; the GUI thread just picks up :meth:`latest`.
+    """
+
+    def __init__(self, options: OverlayOptions | None = None, *, max_width: int = 640, max_hz: float = 20.0) -> None:
+        self.options = options or OverlayOptions()
+        self.max_width = max_width
+        self.max_hz = max_hz
+        self._lock = threading.Lock()
+        self._frame: Any = None
+        self._serial = 0
+        self._last = 0.0
+        self._engine: Any = None
+        self.info = ""
+
+    @property
+    def attached(self) -> bool:
+        return self._engine is not None
+
+    def attach(self, engine: Any) -> None:
+        if self._engine is engine:
+            return
+        self.detach()
+        self._engine = engine
+        engine.bus.on("frame", self._on_frame)
+
+    def detach(self) -> None:
+        engine, self._engine = self._engine, None
+        if engine is not None:
+            try:
+                engine.bus.off("frame", self._on_frame)
+            except Exception:  # pragma: no cover - engine already torn down
+                pass
+        with self._lock:
+            self._frame = None
+        self.info = ""
+
+    def _on_frame(self, event: Any) -> None:
+        ctx = event.ctx
+        if self.max_hz and ctx.timestamp - self._last < 1.0 / self.max_hz:
+            return
+        self._last = ctx.timestamp
+        img = render_live_frame(ctx, self.options, self.max_width)
+        sides = sorted({h.handedness[:1] for h in ctx.hands if h.handedness})
+        self.info = (
+            f"hands: {len(ctx.hands)}{' (' + '+'.join(sides) + ')' if sides else ''}   pose: {len(ctx.poses)}"
+            f"   objects: {len(ctx.objects)}   {ctx.extras.get('fps', 0) or 0:.0f} FPS"
+        )
+        with self._lock:
+            self._frame = img
+            self._serial += 1
+
+    def latest(self) -> tuple[int, Any]:
+        """``(serial, BGR image or None)``; the serial grows with every new frame so callers can skip repeats."""
+        with self._lock:
+            return self._serial, self._frame
 
 
 # --------------------------------------------------------------------------------- runner
@@ -175,6 +275,7 @@ def _default_factory(config: HCIConfig) -> Any:
 
 # ---------------------------------------------------------------------------------- model
 _LABEL_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,39}$")
+_PROFILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,39}$")
 
 
 class ControlPanelModel:
@@ -185,6 +286,7 @@ class ControlPanelModel:
         config_path: Where :meth:`save_profile` writes (``config.yaml``).
         runner: Engine runner (tests inject a fake one).
         http / env: Injection points for :func:`check_connection` (mocked network in tests).
+        builtin: ``llama_factory`` / ``fetch`` / ``cache`` for the built-in model (a fake llama in tests).
     """
 
     def __init__(
@@ -195,6 +297,7 @@ class ControlPanelModel:
         runner: EngineRunner | None = None,
         http: Any = None,
         env: Mapping[str, str] | None = None,
+        builtin: Mapping[str, Any] | None = None,
     ) -> None:
         self.config_path = Path(config_path)
         self.load_error = ""
@@ -203,10 +306,15 @@ class ControlPanelModel:
         self.cfg: HCIConfig = config
         self.runner = runner or EngineRunner()
         self._http, self._env = http, env
+        self._builtin_kwargs: dict[str, Any] = dict(builtin or {})  # llama_factory / fetch / cache (tests)
         self.api_key = self.cfg.llm.api_key  # lives in memory; only written to disk if the user opts in
         self.save_api_key = bool(self.cfg.llm.api_key)
         self._started_with: tuple[Any, ...] | None = None
         self.last_message = ""
+        self.live = LiveFeed(OverlayOptions(pose=self.cfg.pose.enabled, objects=self.cfg.object.enabled))
+        self._base_max_hands = self.cfg.hand.max_hands
+        self._builtin_provider: BuiltinProvider | None = None
+        self._llm_status = ("idle", "", None)  # (state, message, progress 0..1) of a GUI-driven download / load
 
     def _load_existing(self) -> HCIConfig:
         if self.config_path.is_file():
@@ -234,6 +342,20 @@ class ControlPanelModel:
             return c.onnx.enabled
         if name == "llm_enabled":
             return c.llm.enabled
+        if name == "two_hand":
+            return c.hand.two_hand_enabled
+        if name == "apps_enabled":
+            return c.apps.enabled
+        if name == "websocket":
+            return c.websocket.enabled
+        if name == "show_hands":
+            return self.live.options.left_hand and self.live.options.right_hand
+        if name == "show_pose":
+            return c.pose.enabled
+        if name == "show_objects":
+            return c.object.enabled
+        if name == "show_cursor":
+            return self.live.options.cursor
         raise KeyError(name)
 
     def set_flag(self, name: str, value: bool) -> str:
@@ -253,6 +375,23 @@ class ControlPanelModel:
             c.onnx.enabled = value
         elif name == "llm_enabled":
             c.llm.enabled = value
+        elif name == "two_hand":
+            c.hand.two_hand_enabled = value
+        elif name == "apps_enabled":
+            c.apps.enabled = value
+        elif name == "websocket":
+            c.websocket.enabled = value
+        elif name == "show_hands":
+            self.live.options.left_hand = self.live.options.right_hand = value
+            # seeing both hands needs both tracked: switch it on with the overlay, back to the user's value with it
+            c.hand.max_hands = max(c.hand.max_hands, 2) if value else self._base_max_hands
+        elif name == "show_pose":
+            self.live.options.pose = c.pose.enabled = value
+        elif name == "show_objects":
+            self.live.options.objects = c.object.enabled = value
+        elif name == "show_cursor":
+            self.live.options.cursor = value
+            return ""
         else:
             raise KeyError(name)
         return self.apply_live()
@@ -295,7 +434,7 @@ class ControlPanelModel:
         new = provider_by_label(label)
         llm = self.cfg.llm
         known_urls = {p.base_url for p in PROVIDERS} | {""}
-        known_models = {p.default_model for p in PROVIDERS} | {""}
+        known_models = {p.default_model for p in PROVIDERS} | set(BUILTIN_MODELS) | {"custom", ""}
         if llm.base_url.strip() in known_urls:
             llm.base_url = new.base_url
         if llm.model.strip() in known_models:
@@ -315,6 +454,18 @@ class ControlPanelModel:
             self.api_key = value
         elif name == "onnx_path":
             self.cfg.onnx.model_path = value
+        elif name == "model_path":
+            self.cfg.llm.model_path = value
+            if value and self.cfg.llm.provider == "builtin":
+                self.cfg.llm.model = "custom"
+        elif name == "ws_port":
+            try:
+                port = int(value)
+            except ValueError:
+                return "The WebSocket port must be a number (1024-65535)."
+            if not 1 <= port <= 65535:
+                return "The WebSocket port must be between 1 and 65535."
+            self.cfg.websocket.port = port
         else:
             raise KeyError(name)
         return self.apply_live()
@@ -343,7 +494,7 @@ class ControlPanelModel:
     def _structure(self) -> tuple[Any, ...]:
         c = self.cfg
         return (c.onnx.enabled, c.onnx.model_path, c.llm.enabled, c.voice.enabled, c.hud.enabled, c.camera.source,
-                c.face.active, c.hand.enabled)
+                c.face.active, c.hand.enabled, c.apps.enabled, c.websocket.enabled, c.websocket.port, c.websocket.host)
 
     @property
     def restart_required(self) -> bool:
@@ -369,8 +520,24 @@ class ControlPanelModel:
         return ""
 
     def stop(self) -> None:
+        self.live.detach()
         self.runner.stop()
         self._started_with = None
+        self.close_builtin()
+
+    def sync_live_feed(self, active: bool) -> None:
+        """Attach the live view to the running engine while its tab is open (and detach otherwise)."""
+        engine = self.runner.engine if self.runner.alive else None
+        if active and engine is not None:
+            self.live.attach(engine)
+        else:
+            self.live.detach()
+
+    @property
+    def sensor_errors(self) -> dict[str, str]:
+        """Optional sensors (pose, object, face) that could not start, with the reason (e.g. no network for the model download)."""
+        engine = self.runner.engine if self.runner.alive else None
+        return dict(getattr(engine, "sensor_errors", {}) or {})
 
     @property
     def status(self) -> str:
@@ -393,12 +560,188 @@ class ControlPanelModel:
 
     # ------------------------------------------------------------------------- LLM
     def test_connection(self) -> ConnectionResult:
-        """Contact the configured provider (blocking; the GUI calls it from a worker thread)."""
+        """Contact the configured provider (blocking; the GUI calls it from a worker thread).
+
+        For the built-in model the provider created by *Download / Load Model* is reused, so the model is not loaded twice.
+        """
         try:
             cfg = self.runtime_config()
         except ValueError as exc:
             return ConnectionResult(False, str(exc), self.cfg.llm.provider, self.cfg.llm.model)
+        if cfg.llm.provider == "builtin":
+            return self._test_builtin(cfg)
         return check_connection(cfg.llm, http=self._http, env=self._env)
+
+    # ----------------------------------------------------------- built-in offline model
+    def builtin_label(self) -> str:
+        """Dropdown label of the selected built-in model size."""
+        llm = self.cfg.llm
+        key = "custom" if llm.model_path.strip() else (llm.model.strip() or "qwen2.5-0.5b")
+        return next((label for label, k in BUILTIN_CHOICES if k == key), BUILTIN_CHOICES[0][0])
+
+    def set_builtin_model(self, label: str) -> str:
+        """Pick a size from the dropdown. ``Custom .gguf file...`` keeps whatever path is set (an error asks for one)."""
+        key = dict(BUILTIN_CHOICES).get(label)
+        if key is None:
+            raise KeyError(label)
+        self.cfg.llm.model = key
+        if key != "custom":
+            self.cfg.llm.model_path = ""
+        self.close_builtin()  # another model: the cached provider is stale
+        self.apply_live()
+        if key == "custom" and not self.cfg.llm.model_path.strip():
+            return "Choose a .gguf file for the custom model."
+        return ""
+
+    def close_builtin(self) -> None:
+        provider, self._builtin_provider = self._builtin_provider, None
+        if provider is not None:
+            provider.close()
+
+    def _builtin_for(self, cfg: HCIConfig) -> BuiltinProvider:
+        """The cached built-in provider if it still matches ``cfg``, else a fresh one (closing the old)."""
+        provider = self._builtin_provider
+        want_model = cfg.llm.model.strip() or "qwen2.5-0.5b"
+        if (
+            provider is None or provider.model != want_model or provider.model_path != cfg.llm.model_path
+            or provider.n_ctx != cfg.llm.n_ctx
+        ):
+            self.close_builtin()
+            made = make_provider(cfg.llm, builtin=self._builtin_kwargs)
+            assert isinstance(made, BuiltinProvider)
+            self._builtin_provider = provider = made
+        return provider
+
+    def builtin_status(self) -> tuple[str, str, float | None]:
+        """``(state, message, progress)`` for the status line: the running router's, else the GUI's own load."""
+        engine = self.runner.engine if self.runner.alive else None
+        router = engine.get(LLMRouter) if engine is not None else None
+        if router is not None and router.status and isinstance(router.provider, BuiltinProvider):
+            state = "ready" if router.provider.loaded else "loading"
+            return state, router.status, 1.0 if state == "ready" else None
+        return self._llm_status
+
+    def download_builtin(self) -> ConnectionResult:
+        """*Download / Load Model*: fetch the GGUF (first use) and load it. Blocking; run it from a worker thread.
+
+        With the engine running and its router on the built-in provider, the router's own worker does the job
+        (so the model is loaded exactly once) and this returns at once.
+        """
+        try:
+            cfg = self.runtime_config()
+        except ValueError as exc:
+            return ConnectionResult(False, str(exc), "builtin", self.cfg.llm.model)
+        if cfg.llm.provider != "builtin":
+            return ConnectionResult(False, "Select the Built-in Offline Micro-LLM provider first.", cfg.llm.provider, cfg.llm.model)
+        engine = self.runner.engine if self.runner.alive else None
+        router = engine.get(LLMRouter) if engine is not None else None
+        if router is not None and router.warm_up():
+            return ConnectionResult(True, "Loading in the running engine (watch the status line).", "builtin", cfg.llm.model)
+        try:
+            provider = self._builtin_for(cfg)
+        except LLMError as exc:  # llama-cpp-python missing
+            self._llm_status = ("error", str(exc), None)
+            return ConnectionResult(False, str(exc), "builtin", cfg.llm.model)
+        last = [-1]
+
+        def progress(done: int, total: int) -> None:
+            if total > 0 and int(done * 20 / total) != last[0]:
+                last[0] = int(done * 20 / total)
+                self._llm_status = ("downloading", f"Downloading {provider.model}: {done * 100 // total}%", done / total)
+
+        self._llm_status = ("downloading" if not provider.is_downloaded() else "loading",
+                            f"{'Downloading' if not provider.is_downloaded() else 'Loading'} {provider.model}...", None)
+        try:
+            message = provider.ensure_ready(progress=progress)
+        except LLMError as exc:
+            self._llm_status = ("error", str(exc), None)
+            return ConnectionResult(False, str(exc), "builtin", provider.model)
+        self._llm_status = ("ready", message, 1.0)
+        return ConnectionResult(True, message, "builtin", provider.model)
+
+    def _test_builtin(self, cfg: HCIConfig) -> ConnectionResult:
+        try:
+            provider = self._builtin_for(cfg)
+            return ConnectionResult(True, provider.ping(), "builtin", provider.model)
+        except LLMError as exc:
+            return ConnectionResult(False, str(exc), "builtin", cfg.llm.model)
+        except Exception as exc:  # pragma: no cover - a broken llama build must not crash the GUI
+            return ConnectionResult(False, f"{type(exc).__name__}: {exc}", "builtin", cfg.llm.model)
+
+    # ------------------------------------------------------------------ app profiles
+    def app_profile_names(self) -> list[str]:
+        return list(self.cfg.apps.profiles)
+
+    def app_profile(self, name: str) -> dict[str, Any]:
+        return self.cfg.apps.profiles.get(name, {})
+
+    def add_app_profile(self, name: str, match: str = "") -> str:
+        """Create an empty profile for apps whose name / window title contains ``match`` (default: the profile name)."""
+        name, match = name.strip(), match.strip()
+        if not _PROFILE_RE.match(name):
+            return "A profile name is 1-40 letters, digits, '_', '-' or '.' (e.g. chrome)."
+        if name in self.cfg.apps.profiles:
+            return f"The profile {name!r} already exists."
+        entry: dict[str, Any] = {"bindings": {}}
+        if match and match.lower() != name.lower():
+            entry["match"] = match
+        self.cfg.apps.profiles[name] = entry
+        return self.apply_live()
+
+    def remove_app_profile(self, name: str) -> str:
+        self.cfg.apps.profiles.pop(name, None)
+        if self.cfg.apps.default_profile == name:
+            self.cfg.apps.default_profile = ""
+        return self.apply_live()
+
+    def set_app_match(self, name: str, match: str) -> str:
+        prof = self.cfg.apps.profiles.get(name)
+        if prof is None:
+            return f"Unknown profile {name!r}."
+        patterns = [m.strip() for m in match.split(",") if m.strip()]
+        if not patterns or patterns == [name]:
+            prof.pop("match", None)
+        else:
+            prof["match"] = patterns[0] if len(patterns) == 1 else patterns
+        return self.apply_live()
+
+    def app_match_text(self, name: str) -> str:
+        raw = self.app_profile(name).get("match", name)
+        return raw if isinstance(raw, str) else ", ".join(str(m) for m in raw)
+
+    def set_app_binding(self, name: str, event: str, hotkey: str) -> str:
+        """Bind a gesture event to a hotkey (``ctrl+t``, ``press:enter``, ``type:hello``) inside a profile."""
+        from ..processors.app_context import parse_binding
+
+        prof = self.cfg.apps.profiles.get(name)
+        if prof is None:
+            return "Select or add a profile first."
+        event, hotkey = event.strip(), hotkey.strip()
+        if not event:
+            return "Choose a gesture."
+        try:
+            parse_binding(hotkey)
+        except ValueError as exc:
+            return f"Invalid hotkey: {exc}. Examples: ctrl+t, alt+left, press:enter."
+        prof.setdefault("bindings", {})[event] = hotkey
+        return self.apply_live()
+
+    def remove_app_binding(self, name: str, event: str) -> str:
+        prof = self.cfg.apps.profiles.get(name)
+        if prof is not None:
+            prof.get("bindings", {}).pop(event, None)
+        return self.apply_live()
+
+    def app_bindings(self, name: str) -> dict[str, str]:
+        bindings = self.app_profile(name).get("bindings") or {}
+        return {str(k): v if isinstance(v, str) else "+".join(v) for k, v in bindings.items()}
+
+    @staticmethod
+    def active_window() -> tuple[str, str]:
+        """``(app, title)`` of the focused window (empty strings when unknown): lets the GUI fill in a profile's pattern."""
+        from ..processors.app_context import get_active_window
+
+        return get_active_window()
 
     def send_command(self, text: str) -> str:
         """Hand a typed command to the running engine's LLM router. Returns ``""`` on success, else a reason."""

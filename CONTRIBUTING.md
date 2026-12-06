@@ -19,7 +19,7 @@ Thanks for helping! The project is deliberately small and plugin-shaped, so most
 git clone https://github.com/TheOnlyGooseBall/open-ai-hci
 cd open-ai-hci
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"      # includes the [ai] and [train] extras
+pip install -e ".[dev]"      # includes the [ai], [train] and [gui] extras (not [local-llm]: the tests mock llama.cpp)
 pytest                    # whole suite, no camera needed (tkinter tests need a display: xvfb-run pytest on headless Linux)
 ruff check open_ai_hci tests examples tools
 python -m open_ai_hci doctor
@@ -148,6 +148,8 @@ class ConsoleAction(BaseAction):
 hci.add_action(ConsoleAction())
 ```
 
+Optional heavy dependencies (`llama_cpp`, `huggingface_hub`, `onnxruntime`, `websockets`, Pillow) are only imported inside the code path that needs them, through `open_ai_hci._optional.require(...)`, so `import open_ai_hci` stays light (`tests/test_ai.py` enforces it). Untrusted output (an LLM answer, a bound hotkey) is validated before an action runs; keep that boundary when you add action types.
+
 Guidelines for actions that touch the outside world: make external modules injectable (`pyautogui_module=` in `OSMouseAction`), release held state in `close()`, honour the failsafe, surface user-visible results with `self.emit("alert", text="...")`, and never block the loop (hand slow I/O to a thread, as `WebSocketBridge` does).
 
 These three snippets are executed by `tests/test_extending.py`, so they stay correct.
@@ -160,6 +162,10 @@ These three snippets are executed by `tests/test_extending.py`, so they stay cor
 - Network code is tested with an injected `http(method, url, headers, body, timeout)` function (see `FakeHTTP` in `tests/test_llm.py`) and, for the real `urllib` path, a throwaway local HTTP server. Never call a real LLM from a test.
 - GUI logic lives in `ui/gui_model.py` and is tested without tkinter; `tests/test_gui.py` drives the real window and skips itself when `tkinter` or a display is missing.
 - Tests that build an engine with MediaPipe sensors must clear `hci.sensors` (or inject fakes) so no model download is attempted.
+- The built-in LLM is tested against a fake `llama_cpp.Llama` and a fake model downloader (`tests/test_builtin_llm.py`): never download a model or compile `llama-cpp-python` in CI.
+- Per-app profiles inject a fake `probe` (`AppContextProcessor(probe=..., threaded=False)`), the object / pose sensors take a fake `backend=`; real window or camera access is never needed.
+- `tests/test_integrations.py` runs the browser client under Node (skipped when Node >= 22 or `websockets` is missing) against the real bridge; the Unity script cannot be compiled in CI, so keep it dependency-free and re-check it in a Unity project when you change the protocol.
+- Anything that touches pixel units must scale with the capture width (`REFERENCE_WIDTH`); the OS wheel unit differs per platform, so tests pin `OSMouseAction(wheel_unit=1)`. CI runs on Linux, Windows and macOS: use `pathlib` and avoid POSIX-only assumptions.
 - Run `pytest -W error::DeprecationWarning` before opening a PR.
 
 ## Pull requests

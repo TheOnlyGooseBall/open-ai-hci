@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open-ai-hci live skeleton demo</title>
+<style>
+  :root { --bg:#101216; --panel:#181b21; --line:#2a2f38; --text:#e8ebf0; --muted:#8b93a1; --ok:#4cd964; --bad:#ff5d5d; --accent:#3b9bff; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f4f5f7; --panel:#fff; --line:#d8dce3; --text:#1b1f27; --muted:#5d6675; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, sans-serif; }
+  main { max-width:1040px; margin:0 auto; padding:16px; }
+  h1 { font-size:20px; margin:4px 0 12px; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .bar label { display:inline-flex; gap:6px; align-items:center; }
+  input[type=text] { background:transparent; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 8px; width:230px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:6px 14px; cursor:pointer; font:inherit; }
+  .dot { width:11px; height:11px; border-radius:50%; background:var(--bad); display:inline-block; margin-right:6px; }
+  .dot.on { background:var(--ok); }
+  .stage { position:relative; margin-top:12px; background:#000; border:1px solid var(--line); border-radius:10px; overflow:hidden; aspect-ratio:16/9; }
+  canvas { width:100%; height:100%; display:block; }
+  .hint { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; color:#9aa3b2; padding:20px; pointer-events:none; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px; }
+  @media (max-width:720px) { .row { grid-template-columns:1fr; } }
+  .box { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; min-height:120px; }
+  .box h2 { font-size:13px; margin:0 0 6px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  #log { font:12.5px/1.5 ui-monospace, monospace; max-height:180px; overflow:auto; white-space:pre-wrap; }
+  .legend span { margin-right:12px; white-space:nowrap; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>open-ai-hci &middot; live skeleton demo</h1>
+  <div class="bar">
+    <span><span id="dot" class="dot"></span><span id="status">disconnected</span></span>
+    <input id="url" type="text" value="ws://127.0.0.1:8765" aria-label="WebSocket URL">
+    <button id="connect">Connect</button>
+    <label><input type="checkbox" id="oHands" checked> Hands</label>
+    <label><input type="checkbox" id="oPose" checked> Body</label>
+    <label><input type="checkbox" id="oObjects" checked> Objects</label>
+    <label><input type="checkbox" id="oMirror"> Mirror</label>
+  </div>
+  <div class="stage">
+    <canvas id="cv" width="960" height="540"></canvas>
+    <div id="hint" class="hint">Start the bridge, then press Connect:<br><code>open-ai-hci run --websocket</code> &nbsp;(needs <code>pip install "open-ai-hci[ai]"</code>)</div>
+  </div>
+  <div class="row">
+    <div class="box">
+      <h2>Live</h2>
+      <div id="info">no frames yet</div>
+      <div class="legend" style="margin-top:8px">
+        <span><i class="sw" style="background:#3b9bff"></i>left hand</span>
+        <span><i class="sw" style="background:#4cd964"></i>right hand</span>
+        <span><i class="sw" style="background:#e07bff"></i>body (33)</span>
+        <span><i class="sw" style="background:#ffdd00"></i>objects</span>
+      </div>
+    </div>
+    <div class="box"><h2>Events</h2><div id="log"></div></div>
+  </div>
+</main>
+<script src="open-ai-hci.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var cv = $("cv"), g = cv.getContext("2d"), hci = null, fps = 0, last = 0, lastFrame = null;
+
+  function status(on, text) { $("dot").className = "dot" + (on ? " on" : ""); $("status").textContent = text; }
+  function log(line) {
+    var el = $("log");
+    el.textContent = (new Date().toLocaleTimeString() + "  " + line + "\n" + el.textContent).slice(0, 4000);
+  }
+  function opts() { return { hands: $("oHands").checked, pose: $("oPose").checked, objects: $("oObjects").checked, mirror: $("oMirror").checked }; }
+
+  function render() {
+    g.clearRect(0, 0, cv.width, cv.height);
+    if (lastFrame) OpenAIHCI.drawFrame(g, lastFrame, cv.width, cv.height, opts());
+  }
+
+  function connect() {
+    if (hci) hci.close();
+    hci = new OpenAIHCI($("url").value.trim());
+    hci.onStatus(function (state, detail) {
+      status(state === "connected", state === "connected" ? "connected" : state === "error" ? "cannot connect (is the bridge running?)" : "disconnected");
+      if (state === "connected") $("hint").style.display = "none";
+      if (state !== "connected") log(state + (detail ? ": " + detail : ""));
+    });
+    hci.on("*", function (d) {
+      if (d.name === "zoom" ) { log("zoom  steps=" + d.steps + " scale=" + (+d.scale).toFixed(2)); return; }
+      var extra = d.hand ? " (" + d.hand + ")" : "";
+      log(d.name + extra);
+    });
+    hci.onFrame(function (f) {
+      var now = performance.now();
+      if (last) fps = fps * 0.9 + (1000 / (now - last)) * 0.1;
+      last = now;
+      lastFrame = f;
+      var sides = (f.hands || []).map(function (h) { return h.handedness; }).join(" + ") || "none";
+      $("info").textContent = "hands: " + sides + "  |  body: " + ((f.poses || []).length ? "yes" : "off") +
+        "  |  objects: " + (f.objects || []).length + "  |  pinch: " + (f.pinch || "-") + "  |  " + fps.toFixed(0) + " fps" + (f.paused ? "  |  PAUSED" : "");
+      render();
+    });
+    hci.connect();
+  }
+  $("connect").addEventListener("click", connect);
+  ["oHands", "oPose", "oObjects", "oMirror"].forEach(function (id) { $(id).addEventListener("change", render); });
+})();
+</script>
+</body>
+</html>

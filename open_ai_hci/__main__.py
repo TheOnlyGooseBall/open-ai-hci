@@ -66,6 +66,9 @@ def _doctor() -> int:
     for mod, extra in (
         ("onnxruntime", "ai"),
         ("websockets", "ai"),
+        ("llama_cpp", "local-llm"),
+        ("huggingface_hub", "local-llm"),
+        ("PIL", "gui"),
         ("faster_whisper", "voice"),
         ("sounddevice", "voice"),
         ("sklearn", "train"),
@@ -76,8 +79,9 @@ def _doctor() -> int:
         print(f"  [{'ok' if have else '--'}] {mod:<22} {'installed' if have else f'pip install open-ai-hci[{extra}]'}")
     gui = is_available("tkinter")
     print(f"  [{'ok' if gui else '--'}] {'tkinter (desktop GUI)':<22} {'installed' if gui else 'not available: install your OS package (Linux: sudo apt install python3-tk)'}")
-    print("LLM router: no package needed (plain HTTP); set OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY for cloud models,")
-    print("            or run Ollama (http://localhost:11434) / LM Studio (http://localhost:1234) locally.")
+    print("LLM router: the built-in offline model needs `pip install open-ai-hci[local-llm]` (llama-cpp-python; the ~400 MB model")
+    print("            downloads once on first use). Ollama / LM Studio / cloud models need no package (plain HTTP);")
+    print("            set OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY for cloud models.")
     return 0 if ok else 1
 
 
@@ -112,6 +116,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--camera", help="camera index or video file/URL")
     parser.add_argument("--no-hud", action="store_true", help="run without the preview window")
     parser.add_argument("--no-mouse", action="store_true", help="do not control the OS cursor")
+    parser.add_argument("--websocket", action="store_true", help="start the WebSocket bridge on 127.0.0.1 (Unity / browser demo)")
+    parser.add_argument("--ws-port", type=int, default=None, help="WebSocket bridge port (default 8765)")
+    parser.add_argument("--two-hand", action="store_true", help="track both hands: pinch-zoom, two-fist pause, left / right events")
+    parser.add_argument("--pose", action="store_true", help="also track the 33-joint body skeleton")
+    parser.add_argument("--objects", action="store_true", help="also detect background objects (downloads a small model once)")
+    parser.add_argument("--apps", action="store_true", help="switch gesture profiles per application (profiles live in the config file)")
     args = parser.parse_args(args_list)
 
     if args.command == "doctor":
@@ -127,12 +137,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         cfg.camera.source = int(args.camera) if args.camera.isdigit() else args.camera
     if args.no_mouse:
         cfg.mouse.enabled = False
+    if args.websocket or args.ws_port is not None:
+        cfg.websocket.enabled = True
+        if args.ws_port is not None:
+            cfg.websocket.port = args.ws_port
+    cfg.hand.two_hand_enabled = cfg.hand.two_hand_enabled or args.two_hand
+    cfg.pose.enabled = cfg.pose.enabled or args.pose
+    cfg.object.enabled = cfg.object.enabled or args.objects
+    cfg.apps.enabled = cfg.apps.enabled or args.apps
+    try:
+        cfg.validate()
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     try:
         hci = HCIEngine(cfg)
         print(
             "open-ai-hci running. Pinch (thumb + index) = left click/drag, thumb + middle finger = right click, "
-            "hold an open palm to pause/resume. Press 'q' to quit."
+            "hold an open palm (or show two fists with --two-hand) to pause/resume. Press 'q' to quit."
         )
         hci.run(show_hud=not args.no_hud)
     except (RuntimeError, ImportError, OSError) as exc:  # missing camera / display / model / dependency

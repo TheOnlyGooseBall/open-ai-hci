@@ -46,14 +46,21 @@ def pump(root, seconds=0.15):
 
 def test_tabs_are_named_as_specified(panel):
     names = [panel.notebook.tab(i, "text") for i in range(panel.notebook.index("end"))]
-    assert names == ["Engine Controls", "Core Vision & Gestures", "Custom ONNX AI Model", "LLM Integration"]
+    assert names == [
+        "Engine Controls", "Core Vision & Gestures", "Custom ONNX AI Model", "LLM Integration", "Live Camera View", "App Profiles",
+    ]
 
 
 def test_widgets_reflect_the_config(panel):
     assert panel.flag_vars["left_click"].get() and panel.flag_vars["right_pinch"].get() and panel.flag_vars["palm_pause"].get()
     assert not panel.flag_vars["llm_enabled"].get()
-    assert panel.provider_var.get() == "Ollama (Local)"
+    assert panel.provider_var.get() == "Built-in Offline Micro-LLM (No external app)"
+    assert panel.builtin_var.get() == "Qwen2.5-0.5B (Fast, ~400MB)"
+    assert panel.builtin_frame.winfo_manager() and not panel.remote_frame.winfo_manager()
+    panel.provider_var.set("Ollama (Local)")
+    panel.on_provider()
     assert panel.url_var.get() == "http://localhost:11434/v1" and panel.model_var.get() == "llama3.2"
+    assert panel.remote_frame.winfo_manager() and not panel.builtin_frame.winfo_manager()
     assert panel.slider_vars["smoothing"].get() == pytest.approx(0.2)
     assert panel.slider_labels["pinch"].cget("text") == "45"
     assert panel.key_entry.cget("show") != ""  # the API key is masked
@@ -263,3 +270,173 @@ def test_main_builds_the_panel_and_autostarts(monkeypatch, root, tmp_path):
 
 def test_tkinter_available_is_true_here():
     assert tkinter_available()
+
+
+# ===================================================================== v0.3.0 additions
+import numpy as np  # noqa: E402
+
+from tests.conftest import make_ctx, make_hand  # noqa: E402
+
+
+def test_websocket_controls_live_in_the_engine_tab(panel):
+    assert panel.ws_port_var.get() == "8765"
+    panel.ws_port_var.set("9100")
+    assert panel.model.cfg.websocket.port == 9100
+    panel.ws_port_var.set("abc")
+    assert "number" in panel.message_var.get()
+    panel.flag_vars["websocket"].set(True)
+    panel._on_flag("websocket")
+    assert panel.model.cfg.websocket.enabled
+
+
+def test_builtin_model_dropdown_and_custom_gguf(panel):
+    panel.builtin_var.set("Qwen2.5-1.5B (Smarter, ~980MB)")
+    panel.on_builtin_model()
+    assert panel.model.cfg.llm.model == "qwen2.5-1.5b"
+    panel.builtin_var.set("Custom .gguf file...")
+    panel.on_builtin_model()
+    assert "Choose a .gguf" in panel.message_var.get()
+    panel.gguf_var.set("/models/mine.gguf")
+    assert panel.model.cfg.llm.model_path == "/models/mine.gguf" and panel.model.cfg.llm.model == "custom"
+
+
+def test_download_button_runs_in_a_worker_and_reports(root, panel):
+    started = []
+
+    def slow():
+        started.append(1)
+        time.sleep(0.15)
+        panel.model._llm_status = ("ready", "qwen2.5-0.5b loaded in 0.3s", 1.0)
+        return ConnectionResult(True, "qwen2.5-0.5b loaded in 0.3s", "builtin", "qwen2.5-0.5b")
+
+    panel.model.download_builtin = slow
+    panel.on_load_model()
+    panel.on_load_model()  # ignored while running
+    assert "disabled" in panel.load_btn.state()
+    assert wait_for(lambda: (pump(root, 0.05), "disabled" not in panel.load_btn.state())[1])
+    assert started == [1] and "loaded" in panel.load_status_var.get()
+    assert float(panel.load_bar.cget("value")) == 100
+
+
+def test_download_progress_and_errors_reach_the_status_line(root, panel):
+    panel.model._llm_status = ("downloading", "Downloading qwen2.5-0.5b: 40%", 0.4)
+    pump(root, 0.1)
+    assert panel.load_status_var.get().endswith("40%") and float(panel.load_bar.cget("value")) == pytest.approx(40)
+    panel.model._llm_status = ("error", "builtin: the model could not be downloaded", None)
+    pump(root, 0.1)
+    assert "could not be downloaded" in panel.load_status_var.get() and float(panel.load_bar.cget("value")) == 0
+
+
+def test_sensor_errors_are_listed_on_the_engine_tab(root, panel):
+    panel.on_start()
+    assert wait_for(lambda: panel.model.status == "Running")
+    panel.model.runner.engine.sensor_errors["pose"] = "pose model download failed"
+    pump(root, 0.1)
+    assert "pose model download failed" in panel.sensor_var.get()
+
+
+def select_tab(root, panel, key):
+    panel.notebook.select(panel.tabs[key])
+    root.update()
+    panel._sync_live()
+
+
+def test_live_view_shows_frames_only_on_its_tab(root, panel):
+    panel.on_start()
+    assert wait_for(lambda: panel.model.status == "Running")
+    engine = panel.model.runner.engine
+    pump(root, 0.1)
+    assert not panel.model.live.attached
+    select_tab(root, panel, "live")
+    assert panel.model.live.attached
+    engine.bus.emit("frame", ctx=make_ctx(hands=[make_hand(handedness="Right")], t=1.0))
+    pump(root, 0.2)
+    assert panel._live_item is not None and panel.live_canvas.itemcget(panel._live_text, "state") == "hidden"
+    assert int(panel.live_canvas.cget("width")) == 640 and "hands: 1" in panel.live_info_var.get()
+    select_tab(root, panel, "engine")
+    pump(root, 0.2)
+    assert not panel.model.live.attached and panel._live_item is None
+    assert panel.live_canvas.itemcget(panel._live_text, "state") == "normal"
+
+
+def test_live_view_works_without_pillow(root, panel, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_pil(name, *a, **k):
+        if name == "PIL" or name.startswith("PIL."):
+            raise ImportError("no pillow")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_pil)
+    photo = panel._photo(np.zeros((20, 30, 3), np.uint8))
+    assert photo.width() == 30 and photo.height() == 20
+
+
+def test_live_view_checkboxes_drive_the_overlay_and_sensors(panel):
+    for name, attr in (("show_pose", "pose"), ("show_objects", "objects")):
+        panel.flag_vars[name].set(True)
+        panel._on_flag(name)
+        assert getattr(panel.model.live.options, attr)
+    assert panel.model.cfg.pose.enabled and panel.model.cfg.object.enabled
+    panel.flag_vars["show_hands"].set(False)
+    panel._on_flag("show_hands")
+    assert not panel.model.live.options.left_hand and not panel.model.live.options.right_hand
+    panel.flag_vars["show_hands"].set(True)
+    panel._on_flag("show_hands")
+    assert panel.model.cfg.hand.max_hands == 2
+
+
+def test_app_profiles_tab_edits_profiles_and_bindings(root, panel):
+    panel.new_profile_var.set("chrome")
+    panel.on_add_profile()
+    assert panel.profile_list.get(0) == "chrome" and panel._selected_profile() == "chrome"
+    panel.bind_event_var.set("zoom_in")
+    panel.bind_key_var.set("ctrl+plus")
+    panel.on_bind()
+    assert panel.model.app_bindings("chrome") == {"zoom_in": "ctrl+plus"}
+    assert panel.bind_tree.item("zoom_in", "values") == ("zoom_in", "ctrl+plus")
+    panel.bind_key_var.set("press:")
+    panel.on_bind()
+    assert "Invalid hotkey" in panel.message_var.get()
+    panel.match_var.set("chrome, msedge")
+    panel.on_match_changed()
+    assert panel.model.cfg.apps.profiles["chrome"]["match"] == ["chrome", "msedge"]
+    panel.bind_tree.selection_set("zoom_in")
+    panel.on_unbind()
+    assert panel.model.app_bindings("chrome") == {}
+    panel.new_profile_var.set("vlc")
+    panel.on_add_profile()
+    panel.on_remove_profile()
+    assert panel.model.app_profile_names() == ["chrome"]
+    panel.new_profile_var.set("bad name")
+    panel.on_add_profile()
+    assert "A profile name" in panel.message_var.get()
+
+
+def test_bind_without_a_profile_asks_for_one(panel):
+    panel.on_bind()
+    assert "Add an app first" in panel.message_var.get()
+
+
+def test_pick_window_fills_the_pattern(root, panel, monkeypatch):
+    monkeypatch.setattr(ControlPanelModel, "active_window", staticmethod(lambda: ("vlc", "Movie - VLC")))
+    panel.new_profile_var.set("player")
+    panel.on_add_profile()
+    panel._pick_window_now()
+    assert panel.match_var.get() == "vlc" and panel.model.cfg.apps.profiles["player"]["match"] == "vlc"
+    assert "Movie - VLC" in panel.app_now_var.get()
+    monkeypatch.setattr(ControlPanelModel, "active_window", staticmethod(lambda: ("", "")))
+    panel._pick_window_now()
+    assert "Could not read" in panel.message_var.get()
+
+
+def test_app_profiles_load_into_the_tab(root, tmp_path):
+    from open_ai_hci import HCIConfig
+
+    cfg = HCIConfig()
+    cfg.apps.profiles = {"code": {"bindings": {"pinch_start": "ctrl+s"}}}
+    model = ControlPanelModel(cfg, config_path=tmp_path / "c.yaml", runner=EngineRunner(FakeEngine), env={})
+    p = ControlPanel(root, model, poll_ms=20)
+    assert p._selected_profile() == "code" and p.bind_tree.item("pinch_start", "values") == ("pinch_start", "ctrl+s")

@@ -1,4 +1,5 @@
 """Decision & intelligence layer."""
+from .app_context import AppContextProcessor, get_active_window
 from .base import BaseProcessor
 from .gesture_rules import (
     BlinkDetector,
@@ -22,6 +23,8 @@ from .smoothing import (
 
 __all__ = [
     "BaseProcessor",
+    "AppContextProcessor",
+    "get_active_window",
     "SmoothingProcessor",
     "GestureRulesProcessor",
     "EMAFilter",

@@ -30,7 +30,7 @@ def build(mode, replies=(), *, with_router=True, pag=None):
         procs.append(router)
     voice = VoiceIntentProcessor(mode, voice=False)
     procs.append(voice)
-    actions = [OSMouseAction(pyautogui_module=pag), OSKeyboardAction(pyautogui_module=pag)] if pag else []
+    actions = [OSMouseAction(pyautogui_module=pag, wheel_unit=1), OSKeyboardAction(pyautogui_module=pag)] if pag else []
     engine = HCIEngine(cfg, sensors=[], processors=procs, actions=actions, raise_errors=True)
     engine.setup()
     events = []
@@ -207,7 +207,7 @@ def test_a_gesture_from_an_onnx_model_triggers_a_right_click_end_to_end():
     pag = FakePyAutoGUI()
     cfg = HCIConfig()
     cfg.screen.width, cfg.screen.height = 1920, 1080
-    engine = HCIEngine(cfg, sensors=[], actions=[OSMouseAction(pyautogui_module=pag)], raise_errors=True)
+    engine = HCIEngine(cfg, sensors=[], actions=[OSMouseAction(pyautogui_module=pag, wheel_unit=1)], raise_errors=True)
     engine.setup()
     engine.emit("gesture_right_click", gesture="right_click", confidence=0.95, previous=None, handedness="Right")
     assert pag.calls == [("click", (), {"button": "right"})]
@@ -237,7 +237,7 @@ def test_paused_engine_stops_cursor_events_but_keeps_processing():
     cfg = HCIConfig()
     cfg.screen.width, cfg.screen.height = 1920, 1080
     script = [((640, 360), (640, 460))] * 4
-    engine = HCIEngine(cfg, sensors=[HandSensor(backend=FakeHandBackend(script))], actions=[OSMouseAction(pyautogui_module=pag)], raise_errors=True)
+    engine = HCIEngine(cfg, sensors=[HandSensor(backend=FakeHandBackend(script))], actions=[OSMouseAction(pyautogui_module=pag, wheel_unit=1)], raise_errors=True)
     blank = make_ctx().frame
     engine.process_frame(blank)
     assert pag.names() == ["moveTo"]
@@ -255,7 +255,7 @@ def test_apply_config_swaps_settings_and_notifies_components():
     pag = FakePyAutoGUI()
     cfg = HCIConfig()
     cfg.screen.width, cfg.screen.height = 1920, 1080
-    engine = HCIEngine(cfg, sensors=[], actions=[OSMouseAction(pyautogui_module=pag)], raise_errors=True)
+    engine = HCIEngine(cfg, sensors=[], actions=[OSMouseAction(pyautogui_module=pag, wheel_unit=1)], raise_errors=True)
     engine.setup()
     new = HCIConfig.from_dict(cfg.to_dict())
     new.mouse.right_click_on_pinch = False

@@ -29,6 +29,8 @@ class PoseSensor(BaseSensor):
         super().__init__()
         self._cfg = config
         self._backend = backend
+        self._last: list[PoseData] = []
+        self._passes = 0
 
     @property
     def cfg(self) -> PoseConfig:
@@ -39,20 +41,25 @@ class PoseSensor(BaseSensor):
             self._backend = create_pose_backend(self.cfg, self.config.mediapipe)
 
     def process(self, ctx: FrameContext) -> None:
-        raw = self._backend.detect(ctx.rgb, int(ctx.timestamp * 1000))
-        ctx.poses = [
-            PoseData(
-                index=i,
-                landmarks=r.landmarks,
-                visibility=r.visibility,
-                frame_width=ctx.width,
-                frame_height=ctx.height,
-            )
-            for i, r in enumerate(raw)
-        ]
+        run = self._passes % max(1, self.cfg.every_n_frames) == 0  # heavy model: optionally skip frames
+        self._passes += 1
+        if run:
+            raw = self._backend.detect(ctx.rgb, int(ctx.timestamp * 1000))
+            self._last = [
+                PoseData(
+                    index=i,
+                    landmarks=r.landmarks,
+                    visibility=r.visibility,
+                    frame_width=ctx.width,
+                    frame_height=ctx.height,
+                )
+                for i, r in enumerate(raw)
+            ]
+        ctx.poses = list(self._last)
         self.emit_presence("pose", bool(ctx.poses), count=len(ctx.poses))
 
     def close(self) -> None:
         if self._backend is not None:
             self._backend.close()
             self._backend = None
+        self._last, self._passes = [], 0

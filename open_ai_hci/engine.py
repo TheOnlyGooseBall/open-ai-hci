@@ -40,6 +40,7 @@ from .processors.smoothing import SmoothingProcessor
 from .sensors.base import BaseSensor
 from .sensors.face_sensor import FaceSensor
 from .sensors.hand_sensor import HandSensor
+from .sensors.object_sensor import ObjectSensor
 from .sensors.pose_sensor import PoseSensor
 from .types import FrameContext
 from .ui.hud import HUD
@@ -113,6 +114,7 @@ class HCIEngine:
         if hud is not None:
             hud.attach(self)
 
+        self._default_sensor_set = sensors is None  # live sensor switching only manages the default pipeline
         self.sensors: list[BaseSensor] = []
         self.processors: list[BaseProcessor] = []
         self.actions: list[BaseAction] = []
@@ -131,6 +133,11 @@ class HCIEngine:
         self._setup_done = False
         self._running = False
         self._error_counts: dict[str, int] = {}
+        # Held by the frame pipeline while sensors / processors run, and by anything that changes them while the
+        # engine is running (apply_config, live sensor switching), so a component is never closed mid-frame.
+        self._pipeline_lock = threading.RLock()
+        self.sensor_errors: dict[str, str] = {}  # "pose" / "object" / "face" -> why a live-enabled sensor failed to start
+        self._sensor_threads: dict[str, threading.Thread] = {}
 
     # ------------------------------------------------------------------ defaults
     def _default_sensors(self) -> list[BaseSensor]:
@@ -142,6 +149,8 @@ class HCIEngine:
             out.append(FaceSensor())
         if cfg.pose.enabled:
             out.append(PoseSensor())
+        if cfg.object.enabled:
+            out.append(ObjectSensor())
         return out
 
     def _default_processors(self) -> list[BaseProcessor]:
@@ -160,12 +169,26 @@ class HCIEngine:
             from .processors.ai.voice_intent import VoiceIntentProcessor
 
             procs.append(VoiceIntentProcessor())
+        if cfg.apps.enabled:
+            from .processors.app_context import AppContextProcessor
+
+            procs.append(AppContextProcessor())
         return procs
 
     def _default_actions(self) -> list[BaseAction]:
         actions: list[BaseAction] = [OSMouseAction()] if self.config.mouse.enabled else []
-        if self.config.llm.enabled or self.config.voice.enabled:  # hotkey / press / type intents
+        if self.config.llm.enabled or self.config.voice.enabled or self.config.apps.enabled:  # hotkey / press / type intents
             actions.append(OSKeyboardAction())
+        ws = self.config.websocket
+        if ws.enabled:
+            from .actions.websocket_bridge import WebSocketBridge
+
+            actions.append(
+                WebSocketBridge(
+                    ws.host, ws.port, events=ws.events or None, stream_landmarks=ws.stream_landmarks,
+                    max_stream_hz=ws.max_stream_hz or None,
+                )
+            )
         return actions
 
     # ------------------------------------------------------------------ composition
@@ -271,13 +294,60 @@ class HCIEngine:
         """
         self.config = config.validate()
         logging.getLogger("open_ai_hci").setLevel(self.config.log_level.upper())
-        for comp in (*self.sensors, *self.processors, *self.actions):
-            hook = getattr(comp, "reconfigure", None)
-            if callable(hook):
-                try:
-                    hook()
-                except Exception:
-                    logger.exception("reconfigure() failed in %s", getattr(comp, "name", comp))
+        with self._pipeline_lock:  # not in the middle of a frame
+            for comp in (*self.sensors, *self.processors, *self.actions):
+                hook = getattr(comp, "reconfigure", None)
+                if callable(hook):
+                    try:
+                        hook()
+                    except Exception:
+                        logger.exception("reconfigure() failed in %s", getattr(comp, "name", comp))
+        if self._setup_done and self._default_sensor_set:
+            self._sync_optional_sensors()
+
+    # ------------------------------------------------------------------ live sensor switching
+    def _sync_optional_sensors(self) -> None:
+        """Start / stop the pose, object and face sensors to match the configuration, without a restart.
+
+        Model loading (and the one-time download) runs on a helper thread so the caller (the GUI) and the frame
+        loop are never blocked; the sensor joins the pipeline only once it is ready. Failures are recorded in
+        :attr:`sensor_errors` and reported as an ``error`` event.
+        """
+        cfg = self.config
+        wanted = {"pose": cfg.pose.enabled, "object": cfg.object.enabled, "face": cfg.face.active}
+        classes: dict[str, type[BaseSensor]] = {"pose": PoseSensor, "object": ObjectSensor, "face": FaceSensor}
+        for kind, want in wanted.items():
+            have = next((s for s in self.sensors if isinstance(s, classes[kind])), None)
+            running = self._sensor_threads.get(kind)
+            if want and have is None and not (running and running.is_alive()):
+                self.sensor_errors.pop(kind, None)
+                thread = threading.Thread(target=self._start_sensor, args=(kind, classes[kind]), name=f"open-ai-hci-{kind}-start", daemon=True)
+                self._sensor_threads[kind] = thread
+                thread.start()
+            elif not want and have is not None:
+                with self._pipeline_lock:
+                    if have in self.sensors:
+                        self.sensors.remove(have)
+                self._close_one(have)
+
+    def _start_sensor(self, kind: str, cls: type[BaseSensor]) -> None:
+        sensor = cls()
+        sensor.attach(self)
+        try:
+            sensor.setup()  # may download a model: deliberately outside the pipeline lock
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}".splitlines()[0]
+            self.sensor_errors[kind] = message
+            logger.warning("Could not start the %s sensor: %s", kind, message)
+            self.bus.emit("error", component=kind, message=message, count=1)
+            return
+        cfg = self.config
+        still_wanted = {"pose": cfg.pose.enabled, "object": cfg.object.enabled, "face": cfg.face.active}[kind]
+        with self._pipeline_lock:
+            if self._setup_done and still_wanted:
+                self.sensors.append(sensor)
+                return
+        self._close_one(sensor)  # the engine stopped or the option was switched off meanwhile
 
     @property
     def screen_size(self) -> tuple[int, int]:
@@ -374,10 +444,11 @@ class HCIEngine:
         )
 
         t0 = time.perf_counter()
-        for sensor in self.sensors:
-            self._guard(sensor, ctx)
-        for processor in self.processors:
-            self._guard(processor, ctx)
+        with self._pipeline_lock:
+            for sensor in list(self.sensors):
+                self._guard(sensor, ctx)
+            for processor in list(self.processors):
+                self._guard(processor, ctx)
         ctx.extras["latency_ms"] = (time.perf_counter() - t0) * 1000.0
 
         self.processed_frames += 1

@@ -6,7 +6,7 @@ markers and the temporary "ACTION" banner. Extras (FPS, AI gesture label, head
 pose, blink EAR, full skeleton) are additive and can be switched off.
 
 Colour code for the pinch line: green = ``HOLDING CLICK``, yellow = ``RIGHT CLICK``,
-magenta = ``PAUSED``, red = ``NO HAND DETECTED``, orange = everything else (``OPEN`` / ``DISCONNECTED``).
+cyan = ``ZOOM`` (two-hand pinch), magenta = ``PAUSED``, red = ``NO HAND DETECTED``, orange = everything else (``OPEN`` / ``DISCONNECTED``).
 While control is paused a banner is drawn along the bottom edge; while the pause pose is being
 held a progress bar fills up.
 """
@@ -20,13 +20,14 @@ import numpy as np
 from .._component import Component
 from ..config import HUDConfig
 from ..event_bus import Event
-from ..types import HAND_CONNECTIONS, POSE_CONNECTIONS, FrameContext, HandLandmark
+from ..types import FrameContext, HandLandmark
+from .overlay import draw_hands, draw_objects, draw_pose
 
 __all__ = ["HUD", "pinch_color"]
 
 # BGR colours
 WHITE, GREY, DIM, RED, GREEN, ORANGE = (255, 255, 255), (200, 200, 200), (150, 150, 150), (0, 0, 255), (0, 255, 0), (0, 165, 255)
-YELLOW, MAGENTA, DARK_GREEN = (0, 255, 255), (255, 0, 255), (0, 128, 0)
+YELLOW, MAGENTA, DARK_GREEN, CYAN = (0, 255, 255), (255, 0, 255), (0, 128, 0), (255, 255, 0)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
@@ -36,6 +37,8 @@ def pinch_color(status: str) -> tuple[int, int, int]:
         return GREEN
     if status == "RIGHT CLICK":
         return YELLOW
+    if status == "ZOOM":
+        return CYAN
     if status == "PAUSED":
         return MAGENTA
     if status == "NO HAND DETECTED":
@@ -138,17 +141,10 @@ class HUD(Component):
 
     @staticmethod
     def _draw_skeleton(frame: np.ndarray, ctx: FrameContext) -> None:
-        for hand in ctx.hands:
-            pts = [hand.px(i) for i in range(21)]
-            for a, b in HAND_CONNECTIONS:
-                cv2.line(frame, pts[a], pts[b], (80, 200, 80), 1)
-            for p in pts:
-                cv2.circle(frame, p, 3, (60, 160, 255), -1)
-        for pose in ctx.poses:
-            pts = [pose.px(i) for i in range(len(pose.landmarks))]
-            for a, b in POSE_CONNECTIONS:
-                if a < len(pts) and b < len(pts) and pose.visibility[a] > 0.4 and pose.visibility[b] > 0.4:
-                    cv2.line(frame, pts[a], pts[b], (255, 180, 60), 2)
+        """Left / right hands in their own colours, the 33-joint body skeleton and object boxes (see ``ui/overlay.py``)."""
+        draw_objects(frame, ctx.objects)
+        draw_pose(frame, ctx.poses)
+        draw_hands(frame, ctx.hands)
 
     def _draw_panel(self, frame: np.ndarray, ctx: FrameContext) -> None:
         cfg = self.cfg
