@@ -175,14 +175,14 @@ def test_microphone_listener_is_built_from_voice_config(bare_engine, monkeypatch
 # ------------------------------------------------------------------ default pipeline from config
 def test_default_pipeline_adds_ai_layers_from_the_config(tmp_path):
     base = HCIEngine(HCIConfig())
-    assert [p.name for p in base.processors] == ["smoothing", "gesture_rules"] and [a.name for a in base.actions] == ["os_mouse"]
+    assert [p.name for p in base.processors] == ["smoothing", "gesture_rules", "dwell"] and [a.name for a in base.actions] == ["os_mouse"]
 
     cfg = HCIConfig()
     cfg.onnx = OnnxConfig(enabled=True, model_path=str(tmp_path / "m.onnx"), min_confidence=0.8, stable_frames=5, background_label="idle")
     cfg.llm.enabled = True
     cfg.voice.enabled = True
     engine = HCIEngine(cfg)
-    assert [p.name for p in engine.processors] == ["smoothing", "gesture_rules", "onnx_classifier", "llm_router", "voice_intent"]
+    assert [p.name for p in engine.processors] == ["smoothing", "gesture_rules", "dwell", "onnx_classifier", "llm_router", "voice_intent"]
     assert [a.name for a in engine.actions] == ["os_mouse", "os_keyboard"]
     clf = engine.get(ONNXGestureClassifier)
     assert (clf.min_confidence, clf.stable_frames, clf.background_label) == (0.8, 5, "idle")

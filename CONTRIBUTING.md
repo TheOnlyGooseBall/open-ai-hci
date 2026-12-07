@@ -177,3 +177,21 @@ These three snippets are executed by `tests/test_extending.py`, so they stay cor
 ## Reporting issues
 
 Include the output of `python -m open_ai_hci doctor`, your OS, camera, what you expected and what happened. For tracking problems, a short screen recording of the HUD helps a lot.
+
+
+## Writing a plugin (v0.4)
+
+Subclass `BaseSensor`, `BaseProcessor` or `BaseAction` (the sections above apply unchanged), give the constructor all-optional keyword arguments, and register it in your package's `pyproject.toml`:
+
+```toml
+[project.entry-points."open_ai_hci.actions"]
+beep = "my_package.beep:BeepAction"
+```
+
+Users enable it by name (`open-ai-hci --plugin beep`, `plugins.load: [beep]`, or `engine.add_plugin("beep")`); installing it never activates it. Test it with `open_ai_hci.plugins` monkeypatched like `tests/test_plugins.py` does, so your tests need no installed package.
+
+## Releasing
+
+1. Move the `Unreleased` notes into a new `## [x.y.z]` section of `CHANGELOG.md` and set `open_ai_hci/_version.py`.
+2. Make sure CI is green (`pytest`, `ruff check open_ai_hci tests examples tools`, `open-ai-hci selftest`) and, on a machine with a camera, run `open-ai-hci selftest --hardware`.
+3. Merge to `main`, then `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` checks that the tag matches `_version.py` and the changelog, builds, smoke-tests the wheel, publishes to PyPI (trusted publishing: add this repository as a publisher on PyPI once, workflow `release.yml`, environment `pypi`) and creates the GitHub release.

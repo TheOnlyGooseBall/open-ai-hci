@@ -1,6 +1,7 @@
 """Decision & intelligence layer."""
 from .app_context import AppContextProcessor, get_active_window
 from .base import BaseProcessor
+from .dwell import DwellClickProcessor
 from .gesture_rules import (
     BlinkDetector,
     FlickDetector,
@@ -24,6 +25,7 @@ from .smoothing import (
 __all__ = [
     "BaseProcessor",
     "AppContextProcessor",
+    "DwellClickProcessor",
     "get_active_window",
     "SmoothingProcessor",
     "GestureRulesProcessor",

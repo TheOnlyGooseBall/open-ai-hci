@@ -105,6 +105,8 @@ class OSMouseAction(BaseAction):
             subs["pinch_end"] = self._on_pinch_end
         if self.cfg.right_click_on_pinch:
             subs["right_click"] = self._on_right_click
+        if self.cfg.click_on_dwell:
+            subs["dwell_click"] = self._on_dwell_click
         if self.cfg.right_click_on_flick:
             subs["head_flick"] = self._on_flick
         if self.cfg.handle_intents:
@@ -187,6 +189,16 @@ class OSMouseAction(BaseAction):
         if self._mouse_down:
             self._mouse_down = False
             self._safe(self._pag.mouseUp, button="left")
+
+    def _on_dwell_click(self, event: Event) -> None:
+        """Accessibility dwell click (``DwellClickProcessor``): click where the cursor rested."""
+        button = str(event.get("button", "left"))
+        if button == "double":
+            ok = self._safe(self._pag.doubleClick, button="left")
+        else:
+            ok = self._safe(self._pag.click, button="right" if button == "right" else "left")
+        if ok:
+            self.emit("alert", text=f"dwell {button} click")
 
     def _on_flick(self, event: Event) -> None:
         if self._safe(self._pag.click, button="right"):

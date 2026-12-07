@@ -87,6 +87,8 @@ namespace OpenAIHCI
     {
         [Tooltip("Address of the bridge. Keep 127.0.0.1 when Unity runs on the same computer.")]
         public string url = "ws://127.0.0.1:8765";
+        [Tooltip("Access token, if the bridge was started with one (--ws-token / websocket.token). Leave empty otherwise.")]
+        public string accessToken = "";
         public bool connectOnStart = true;
         [Tooltip("Seconds to wait before reconnecting after the connection drops. 0 = do not reconnect.")]
         public float reconnectSeconds = 2f;
@@ -147,6 +149,11 @@ namespace OpenAIHCI
             _ = SendAsync(sb.ToString());
         }
 
+        static string JsonString(string value)
+        {
+            return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+
         async Task SendAsync(string text)
         {
             var socket = _socket;
@@ -167,6 +174,8 @@ namespace OpenAIHCI
             {
                 await socket.ConnectAsync(new Uri(url), token);
                 _status.Enqueue(true);
+                if (!string.IsNullOrEmpty(accessToken))
+                    await SendAsync("{\"type\":\"auth\",\"token\":" + JsonString(accessToken) + "}"); // must be the first message, awaited so sends never overlap
                 if (eventFilter != null && eventFilter.Length > 0) Subscribe(eventFilter);
                 var buffer = new byte[64 * 1024];
                 var message = new StringBuilder();

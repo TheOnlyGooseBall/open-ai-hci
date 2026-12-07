@@ -21,3 +21,6 @@ data/
 
 # personal local study guide: never pushed
 FOR_DUMMIES.md
+
+# Audit logs written by --audit / audit.enabled
+open-ai-hci-audit.jsonl*

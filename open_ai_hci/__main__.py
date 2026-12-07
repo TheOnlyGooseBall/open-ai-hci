@@ -8,6 +8,11 @@ Examples::
     open-ai-hci --no-mouse                      # tracking + HUD only, cursor untouched
     open-ai-hci --config config.yaml            # settings saved by the GUI
     open-ai-hci doctor                          # check the installation
+    open-ai-hci selftest                        # end-to-end self test, no camera needed (--hardware adds the camera)
+    open-ai-hci plugins                         # list installed third-party plugins
+    open-ai-hci --dwell                         # accessibility: hold the cursor still to click
+    open-ai-hci --websocket --ws-token SECRET   # WebSocket bridge that requires a token
+    open-ai-hci --audit audit.jsonl             # log every click / key / intent that was performed
     open-ai-hci gui                             # desktop control panel (tkinter)
     open-ai-hci record --label right_click --samples 150    # record a custom gesture
     open-ai-hci train --data data/gestures.csv --out models/gestures.onnx
@@ -79,19 +84,42 @@ def _doctor() -> int:
         print(f"  [{'ok' if have else '--'}] {mod:<22} {'installed' if have else f'pip install open-ai-hci[{extra}]'}")
     gui = is_available("tkinter")
     print(f"  [{'ok' if gui else '--'}] {'tkinter (desktop GUI)':<22} {'installed' if gui else 'not available: install your OS package (Linux: sudo apt install python3-tk)'}")
+    try:
+        from . import plugins
+
+        found = plugins.discover()
+        print(f"Plugins: {len(found)} installed" + (" (" + ", ".join(p.name for p in found) + "); enable with --plugin NAME" if found else ""))
+    except Exception:  # pragma: no cover - never let plugin metadata break the diagnosis
+        pass
     print("LLM router: the built-in offline model needs `pip install open-ai-hci[local-llm]` (llama-cpp-python; the ~400 MB model")
     print("            downloads once on first use). Ollama / LM Studio / cloud models need no package (plain HTTP);")
     print("            set OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY for cloud models.")
     return 0 if ok else 1
 
 
-SUBCOMMANDS = ("record", "train", "gui")
+SUBCOMMANDS = ("record", "train", "gui", "selftest")
+
+
+def _plugins() -> int:
+    from . import plugins
+
+    found = plugins.discover()
+    if not found:
+        print("No open-ai-hci plugins installed. A plugin is a pip package that registers a sensor, processor or action under the")
+        print("entry-point groups open_ai_hci.sensors / .processors / .actions (see open_ai_hci/plugins.py).")
+        return 0
+    print(f"{len(found)} plugin(s) installed (enable one with --plugin NAME or plugins.load in the config):")
+    for p in found:
+        print(f"  {p.layer:<10} {p.name:<20} {p.target}   [{p.distribution or 'unknown package'}]")
+    return 0
 
 
 def _subcommand(name: str, argv: list[str]) -> int:
-    """``record`` / ``train`` / ``gui`` own their arguments, so hand them over untouched."""
+    """``record`` / ``train`` / ``gui`` / ``selftest`` own their arguments, so hand them over untouched."""
     if name == "record":
         from .record import main as sub_main
+    elif name == "selftest":
+        from .selftest import main as sub_main
     elif name == "train":
         from .training import main as sub_main
     else:
@@ -109,7 +137,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         epilog="Other commands: record (capture a custom gesture), train (train an ONNX model from it), gui (desktop control panel). "
         "Try `open-ai-hci record --help`.",
     )
-    parser.add_argument("command", nargs="?", choices=["run", "doctor"], default="run")
+    parser.add_argument("command", nargs="?", choices=["run", "doctor", "plugins"], default="run")
     parser.add_argument("--version", action="version", version=f"open-ai-hci {__version__}")
     parser.add_argument("--profile", choices=sorted(PROFILES), help="built-in calibration profile")
     parser.add_argument("--config", help="path to a .json/.yaml config written by HCIConfig.save()")
@@ -121,11 +149,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--two-hand", action="store_true", help="track both hands: pinch-zoom, two-fist pause, left / right events")
     parser.add_argument("--pose", action="store_true", help="also track the 33-joint body skeleton")
     parser.add_argument("--objects", action="store_true", help="also detect background objects (downloads a small model once)")
+    parser.add_argument("--ws-token", default=None, help="shared secret WebSocket clients must present (or set OPEN_AI_HCI_WS_TOKEN)")
+    parser.add_argument("--dwell", action="store_true", help="accessibility: hold the cursor still for a moment to click")
+    parser.add_argument("--audit", metavar="FILE", default=None, help="write a JSON-lines audit log of performed actions to FILE")
+    parser.add_argument("--plugin", action="append", default=[], metavar="NAME", help="enable an installed plugin (repeatable)")
     parser.add_argument("--apps", action="store_true", help="switch gesture profiles per application (profiles live in the config file)")
     args = parser.parse_args(args_list)
 
     if args.command == "doctor":
         return _doctor()
+    if args.command == "plugins":
+        return _plugins()
 
     from .engine import HCIEngine
 
@@ -141,6 +175,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         cfg.websocket.enabled = True
         if args.ws_port is not None:
             cfg.websocket.port = args.ws_port
+    if args.ws_token:
+        cfg.websocket.token = args.ws_token
+    cfg.dwell.enabled = cfg.dwell.enabled or args.dwell
+    if args.audit:
+        cfg.audit.enabled, cfg.audit.path = True, args.audit
+    for plugin_name in args.plugin:
+        if plugin_name not in cfg.plugins.load:
+            cfg.plugins.load.append(plugin_name)
     cfg.hand.two_hand_enabled = cfg.hand.two_hand_enabled or args.two_hand
     cfg.pose.enabled = cfg.pose.enabled or args.pose
     cfg.object.enabled = cfg.object.enabled or args.objects
@@ -158,7 +200,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "hold an open palm (or show two fists with --two-hand) to pause/resume. Press 'q' to quit."
         )
         hci.run(show_hud=not args.no_hud)
-    except (RuntimeError, ImportError, OSError) as exc:  # missing camera / display / model / dependency
+    except (RuntimeError, ImportError, OSError, ValueError) as exc:  # missing camera / display / model / dependency / bad plugin or token
         print(f"error: {exc}", file=sys.stderr)
         print("Run `python -m open_ai_hci doctor` to diagnose your setup.", file=sys.stderr)
         return 1

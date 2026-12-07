@@ -119,6 +119,8 @@ FLAGS: dict[str, str] = {
     "two_hand": "Two-hand gestures (pinch-zoom, two-fist pause)",
     "apps_enabled": "Switch gesture profiles per application",
     "websocket": "WebSocket Bridge (Unity / web)",
+    "dwell": "Dwell click (hold the cursor still to click)",
+    "audit": "Keep an audit log of clicks, keys and intents",
     "show_hands": "Show Left/Right Hands",
     "show_pose": "Show All Body Joints (Pose)",
     "show_objects": "Detect Background Objects",
@@ -130,6 +132,7 @@ SLIDERS: dict[str, tuple[str, float, float, float]] = {
     "smoothing": ("Cursor Smoothing (EMA factor; lower = smoother but slower)", 0.05, 0.80, 0.01),
     "pinch": ("Pinch Threshold (px at 1280 wide)", 20.0, 80.0, 1.0),
     "onnx_confidence": ("Model confidence threshold", 0.50, 0.95, 0.01),
+    "dwell_time": ("Dwell time before the click (seconds)", 0.4, 3.0, 0.1),
 }
 
 
@@ -348,6 +351,10 @@ class ControlPanelModel:
             return c.apps.enabled
         if name == "websocket":
             return c.websocket.enabled
+        if name == "dwell":
+            return c.dwell.enabled
+        if name == "audit":
+            return c.audit.enabled
         if name == "show_hands":
             return self.live.options.left_hand and self.live.options.right_hand
         if name == "show_pose":
@@ -381,6 +388,10 @@ class ControlPanelModel:
             c.apps.enabled = value
         elif name == "websocket":
             c.websocket.enabled = value
+        elif name == "dwell":
+            c.dwell.enabled = value
+        elif name == "audit":
+            c.audit.enabled = value
         elif name == "show_hands":
             self.live.options.left_hand = self.live.options.right_hand = value
             # seeing both hands needs both tracked: switch it on with the overlay, back to the user's value with it
@@ -405,6 +416,8 @@ class ControlPanelModel:
             return c.hand.pinch_threshold_px
         if name == "onnx_confidence":
             return c.onnx.min_confidence
+        if name == "dwell_time":
+            return c.dwell.dwell_s
         raise KeyError(name)
 
     def set_value(self, name: str, value: float) -> str:
@@ -419,6 +432,8 @@ class ControlPanelModel:
             c.hand.pinch_threshold_px = c.hand.right_pinch_threshold_px = value
         elif name == "onnx_confidence":
             c.onnx.min_confidence = value
+        elif name == "dwell_time":
+            c.dwell.dwell_s = value
         return self.apply_live()
 
     # ------------------------------------------------------------------ text fields
@@ -466,6 +481,8 @@ class ControlPanelModel:
             if not 1 <= port <= 65535:
                 return "The WebSocket port must be between 1 and 65535."
             self.cfg.websocket.port = port
+        elif name == "ws_token":
+            self.cfg.websocket.token = value
         else:
             raise KeyError(name)
         return self.apply_live()
@@ -494,7 +511,7 @@ class ControlPanelModel:
     def _structure(self) -> tuple[Any, ...]:
         c = self.cfg
         return (c.onnx.enabled, c.onnx.model_path, c.llm.enabled, c.voice.enabled, c.hud.enabled, c.camera.source,
-                c.face.active, c.hand.enabled, c.apps.enabled, c.websocket.enabled, c.websocket.port, c.websocket.host)
+                c.face.active, c.hand.enabled, c.apps.enabled, c.websocket.enabled, c.websocket.port, c.websocket.host, c.websocket.token, c.audit.enabled)
 
     @property
     def restart_required(self) -> bool:

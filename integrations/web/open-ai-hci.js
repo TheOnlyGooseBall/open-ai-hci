@@ -11,6 +11,9 @@
  *     hci.onFrame((f) => draw(f));           // hands (21 pts), poses (33 pts), objects, cursor ...
  *     hci.connect();
  *
+ * With an access token on the bridge (`open-ai-hci run --websocket --ws-token SECRET`):
+ *     const hci = new OpenAIHCI("ws://127.0.0.1:8765", { token: "SECRET" });   // sent as the first message
+ *
  * Messages (see open_ai_hci/actions/websocket_bridge.py):
  *     {"type":"hello","version","events","landmarks"}  once per connection
  *     {"type":"event","name","timestamp","frame","source","data"}
@@ -45,6 +48,7 @@
     this.url = url || "ws://127.0.0.1:8765";
     this.reconnect = options.reconnect !== false; // retry after a lost connection
     this.reconnectDelayMs = options.reconnectDelayMs || 1500;
+    this.token = options.token || null; // bridge access token (websocket.token); sent as the very first message
     this.events = options.events || null; // e.g. ["pinch_start", "zoom"]; null = everything the bridge forwards
     this.hello = null;
     this.latestFrame = null;
@@ -87,6 +91,7 @@
     this._ws = ws;
     ws.onopen = function () {
       self.connected = true;
+      if (self.token) self.send({ type: "auth", token: self.token }); // must precede everything else
       if (self.events) self.send({ type: "subscribe", events: self.events });
       self._status("connected", self.url);
     };

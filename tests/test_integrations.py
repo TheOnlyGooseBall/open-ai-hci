@@ -28,6 +28,7 @@ def test_files_exist_and_speak_the_bridge_protocol():
     cs, js, html = UNITY.read_text(), JS.read_text(), DEMO.read_text()
     for token in ('"hello"', '"event"', '"frame"', "subscribe", "ClientWebSocket", "ConcurrentQueue", "class OpenAIHCIReceiver", "FrameReceived", "EventReceived"):
         assert token in cs, token
+    assert 'auth' in cs and "accessToken" in cs and '"auth"' in js and "options.token" in js  # v0.4 bridge token
     for token in ('"hello"', '"frame"', '"event"', "subscribe", "ping", "drawFrame", "HAND_CONNECTIONS", "POSE_CONNECTIONS"):
         assert token in js, token
     assert '<script src="open-ai-hci.js"></script>' in html and "<canvas" in html and "OpenAIHCI.drawFrame" in html
@@ -126,3 +127,49 @@ def test_the_browser_client_receives_events_and_frames_from_the_bridge(tmp_path)
     assert frame["objects"][0]["label"] == "cup" and frame["objects"][0]["bbox"] == [10, 20, 30, 40]
     assert len(frame["hands"][0]["landmarks"]) == 21
     assert result["draws"] > 50 and "RIGHT" in result["texts"] and any(t.startswith("cup 87%") for t in result["texts"])
+
+
+TOKEN_SCRIPT = r"""
+const OpenAIHCI = require(process.argv[2]);
+const hci = new OpenAIHCI(process.argv[3], { reconnect: false, token: process.argv[4], events: ["blink"] });
+hci.on("blink", (d) => { console.log("BLINK " + d.ear); hci.close(); process.exit(0); });
+hci.onStatus((s) => { if (s === "connected") console.log("CONNECTED"); });
+hci.connect();
+setTimeout(() => { console.log("TIMEOUT"); process.exit(2); }, 12000);
+"""
+
+
+@pytest.mark.skipif(node is None or not is_available("websockets"), reason="node or websockets missing")
+@pytest.mark.parametrize("token,expect_ok", [("right-token", True), ("wrong-token", False)])
+def test_the_browser_client_authenticates_against_a_token_protected_bridge(tmp_path, token, expect_ok):
+    import time
+
+    script = tmp_path / "client.js"
+    script.write_text(TOKEN_SCRIPT)
+    version = subprocess.run([node, "-e", "console.log(typeof WebSocket)"], capture_output=True, text=True, timeout=20).stdout.strip()
+    if version != "function":
+        pytest.skip("this Node has no global WebSocket (needs Node >= 22)")
+    engine = HCIEngine(sensors=[], processors=[], actions=[WebSocketBridge(port=0, token="right-token", events=["blink"])], raise_errors=True)
+    engine.setup()
+    proc = None
+    try:
+        bridge = engine.get(WebSocketBridge)
+        proc = subprocess.Popen([node, str(script), str(JS), f"ws://127.0.0.1:{bridge.port}", token], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc.stdout.readline()  # CONNECTED (the socket opens either way; the bridge decides afterwards)
+        deadline = time.time() + 12
+        while proc.poll() is None and time.time() < deadline:
+            engine.bus.emit("blink", ear=0.25)
+            time.sleep(0.05)
+            if not expect_ok and time.time() > deadline - 9.5:
+                break  # long enough to prove nothing arrives
+        if proc.poll() is None:
+            proc.kill()
+        stdout, _ = proc.communicate(timeout=20)
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+        engine.close()
+    if expect_ok:
+        assert "BLINK 0.25" in stdout
+    else:
+        assert "BLINK" not in stdout

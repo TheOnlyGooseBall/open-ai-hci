@@ -181,7 +181,7 @@ def test_scroll_and_voice_intents(bare_engine, mouse, fake_pag):
 
 
 def test_config_switches_control_subscriptions(bare_engine, fake_pag):
-    cfg = MouseConfig(left_click_on_pinch=False, right_click_on_pinch=False, right_click_on_flick=False, handle_intents=False, zoom_with_ctrl_wheel=False)
+    cfg = MouseConfig(left_click_on_pinch=False, right_click_on_pinch=False, right_click_on_flick=False, handle_intents=False, zoom_with_ctrl_wheel=False, click_on_dwell=False)
     act = bare_engine.add_action(OSMouseAction(cfg, pyautogui_module=fake_pag, wheel_unit=1))
     assert set(act.subscriptions()) == {"cursor_move", "scroll"}
 
