@@ -16,6 +16,11 @@ __all__ = ["OSMouseAction"]
 logger = logging.getLogger("open_ai_hci")
 
 
+def _default_drag_events() -> bool:
+    """macOS apps only see a drag if they receive drag events, so moving with the button held uses ``dragTo`` there."""
+    return sys.platform == "darwin"
+
+
 class OSMouseAction(BaseAction):
     """Moves the real cursor, clicks, drags and scrolls in response to gesture events.
 
@@ -67,7 +72,7 @@ class OSMouseAction(BaseAction):
         super().__init__()
         self._cfg = config
         self.clamp_margin = clamp_margin
-        self.drag_events = sys.platform == "darwin" if drag_events is None else drag_events
+        self.drag_events = _default_drag_events() if drag_events is None else drag_events
         self.wheel_unit = (120 if sys.platform == "win32" else 1) if wheel_unit is None else wheel_unit
         self._pag: Any = pyautogui_module
         self._mouse_down = False
