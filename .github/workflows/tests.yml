@@ -10,6 +10,7 @@ jobs:
   # the built-in LLM is tested against a mocked llama_cpp, so CI needs no model download or compiler).
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20  # a hung test must fail the job, not block it for hours
     strategy:
       fail-fast: false
       matrix:
@@ -30,10 +31,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y xvfb python3-tk libegl1 libgles2 libgl1
-          xvfb-run -a pytest
+          xvfb-run -a pytest -o faulthandler_timeout=90
       - name: Test
         if: runner.os != 'Linux'
-        run: pytest
+        run: pytest -o faulthandler_timeout=90 -v  # dumps every thread's stack if one test runs longer than 90 s
       - name: Selftest (no camera needed)
         run: python -m open_ai_hci selftest
       - name: Core imports without optional AI dependencies
