@@ -47,6 +47,7 @@ vision = ["pillow>=10"]
 all = ["open-ai-hci[ai,voice,yaml,train,local-llm,gui]"]
 dev = [
     "pytest>=8",
+    "pytest-timeout>=2.3",
     "onnx>=1.15",
     "pyyaml>=6",
     "ruff>=0.5",

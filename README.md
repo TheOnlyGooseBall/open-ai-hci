@@ -16,7 +16,9 @@ That is a working touchless mouse: your index finger moves the cursor, a thumb +
 
 Prefer buttons to code? Run **`open-ai-hci gui`** for a desktop control panel (built-in `tkinter`, no extra dependencies).
 
-**New in v0.3.0:** a **built-in offline micro-LLM** (no Ollama, no key, no internet after one 400 MB download), **per-app gesture profiles** that follow the window you are using, **two-hand gestures** (pinch-zoom, two-fist pause), left / right hand events, optional **object and full-body tracking**, a **Live Camera View** in the GUI, an optional cursor screenshot for vision models, and drop-in **Unity** and **browser** integrations. See [What's new in v0.3.0](#whats-new-in-v030).
+**New in v0.4.0:** a **plugin system** (third-party sensors / processors / actions via entry points), a **token and origin check for the WebSocket bridge**, an **audit log** of everything the framework did, **dwell click** for hands that cannot pinch, and **`open-ai-hci selftest`** to verify an installation end to end. See [What's new in v0.4.0](#whats-new-in-v040) and the [CHANGELOG](CHANGELOG.md).
+
+**v0.3.0 added:** a **built-in offline micro-LLM** (no Ollama, no key, no internet after one 400 MB download), **per-app gesture profiles** that follow the window you are using, **two-hand gestures** (pinch-zoom, two-fist pause), left / right hand events, optional **object and full-body tracking**, a **Live Camera View** in the GUI, an optional cursor screenshot for vision models, and drop-in **Unity** and **browser** integrations. See [What's new in v0.3.0](#whats-new-in-v030).
 
 ## Use cases
 
@@ -127,6 +129,54 @@ The `prototype` profile is pinned by a test that replays 600 random frames throu
 
 ---
 
+## What's new in v0.4.0
+
+### Plugins
+
+A plugin is an ordinary pip package that registers a class under an entry-point group. Nothing installed is ever started for you: you opt in by name.
+
+```toml
+# the plugin's pyproject.toml
+[project.entry-points."open_ai_hci.actions"]
+beep = "my_package.beep:BeepAction"          # also: open_ai_hci.sensors, open_ai_hci.processors
+```
+
+```bash
+open-ai-hci plugins                 # list what is installed (nothing is imported)
+open-ai-hci --plugin beep           # run with it
+```
+
+```yaml
+# config.yaml
+plugins:
+  load: [beep]
+  options:
+    beep: {volume: 0.5}             # passed to BeepAction(volume=0.5)
+```
+
+In code: `engine.add_plugin("beep", volume=0.5)`. The class must subclass `BaseSensor`, `BaseProcessor` or `BaseAction`; broken or mismatched plugins raise a clear `PluginError` instead of a stack trace from inside someone else's package.
+
+### Bridge security and the audit log
+
+- `open-ai-hci --websocket --ws-token SECRET` (or `websocket.token`, or the `OPEN_AI_HCI_WS_TOKEN` variable) makes clients prove they know the secret: connect to `ws://127.0.0.1:8765/?token=SECRET`, or send `{"type":"auth","token":"SECRET"}` first (the JavaScript client takes `{token: "SECRET"}`, the Unity receiver has an *Access Token* field). Clients without it are closed and receive nothing. Binding to anything other than a loopback address **requires** a token.
+- `websocket.allowed_origins: ["http://localhost:8000"]` stops other web pages in your browser from talking to the bridge.
+- `open-ai-hci --audit audit.jsonl` (or `audit.enabled`) records what was performed, one JSON object per line: clicks, voice / LLM intents, bound hotkeys, pause / resume, profile switches, and bridge client connects and failed logins. Cursor movement and landmarks are never written. The file is plain text and can contain text you dictated, so treat it like a log, not a secret store.
+
+### Dwell click (accessibility)
+
+`open-ai-hci --dwell` (or `dwell.enabled`, or the GUI check box): hold the cursor still for `dwell.dwell_s` (default 1 s) within `dwell.radius_px` and it clicks (`dwell.button`: `left`, `right` or `double`). It never fires while paused, while a pinch is held or when the hand is lost, and the cursor must leave the radius before the next click. Events: `dwell_progress` (0..1, for a progress ring), `dwell_click`, `dwell_cancel`.
+
+### Selftest
+
+```bash
+open-ai-hci selftest                       # no camera, no display, no network
+open-ai-hci selftest --hardware --camera 0 # also the real camera and the real MediaPipe models
+```
+
+Software checks push synthetic hand frames through the real pipeline (config round trip, pinch to click, dwell, audit log, WebSocket token, plugins). `--hardware` grabs real frames, reports whether a hand and a face were seen and the median / p95 latency per frame. Exit code 1 on any failure, so it works in scripts and CI.
+
+---
+
 ## What's new in v0.3.0
 
 ### Built-in offline micro-LLM
@@ -203,6 +253,7 @@ Subscribe with `hci.on(name, handler)`, as a decorator (`@hci.on("pinch_start")`
 | `drag_start` / `drag_move` / `drag_end` | `x, y, start_x, start_y` / `x, y, dx, dy` / `reason, x, y` | cursor travels `hand.drag_threshold_px` while pinched |
 | `right_pinch_start` / `right_pinch_end` | `x, y, distance` / `reason, x, y` | thumb + middle finger touch / release |
 | `left_hand_pinch_*`, `right_hand_pinch_*`, `zoom*`, `objects_detected`, `app_changed`, `app_profile_changed` | see [What's new in v0.3.0](#whats-new-in-v030) | two-hand mode, object sensor, per-app profiles |
+| `dwell_progress` / `dwell_click` / `dwell_cancel` | `progress, x, y` / `x, y, button` / – | dwell click is on and the cursor is resting ([dwell click](#dwell-click-accessibility)) |
 | `right_click` | `x, y, via ("pinch" / "flick" / "ai_gesture")` | any right-click source fired (the mouse action listens to this) |
 | `control_paused` / `control_resumed` | `via ("open_palm" / "two_fists" / ...)` | the pause pose was held, both fists were shown, or `hci.pause()` / `hci.resume()` was called |
 | `head_flick`, `head_flick_left`, `head_flick_right` | `direction, dx, dy, x, y` | sharp horizontal nose flick (opt-in: `face.flick_enabled`) |
@@ -422,10 +473,10 @@ hci.add_action(WebSocketBridge(host="127.0.0.1", port=8765, stream_landmarks=Tru
 
 Or without code: `open-ai-hci run --websocket [--ws-port 9000]`, `websocket.enabled: true` in `config.yaml`, or the GUI's Engine tab. Ready-made clients live in `integrations/` (browser demo + JS library, Unity C# receiver).
 
-Messages are JSON text frames. **There is no authentication**, so the default bind is localhost only; think before binding `0.0.0.0`.
+Messages are JSON text frames. By default the bridge listens on localhost only and needs no credentials; set a **token** to require one (and to bind any other address): see [Bridge security](#bridge-security-and-the-audit-log).
 
 ```jsonc
-{"type":"hello","version":"0.3.0","events":["pinch_start", ...],"landmarks":true}
+{"type":"hello","version":"0.4.0","events":["pinch_start", ...],"landmarks":true}
 {"type":"event","name":"pinch_start","timestamp":1730000000.12,"frame":42,"source":"gesture_rules",
  "data":{"x":960.0,"y":540.0,"distance":38.2,"handedness":"Right"}}
 {"type":"frame","frame":42,"width":1280,"height":720,"fps":29.8,"pinch":"OPEN",
@@ -436,7 +487,7 @@ Messages are JSON text frames. **There is no authentication**, so the default bi
  "objects":[{"label":"cup","score":0.87,"bbox":[100,100,150,120]}]}                       // only with object.enabled
 ```
 
-Client → server: `{"type":"subscribe","events":["pinch_start","frame"]}` narrows that client (`["*"]` = all) and `{"type":"ping"}` answers `{"type":"pong"}`. Landmarks are normalised 0–1; `frame` messages are throttled by `max_stream_hz`. Run `python examples/03_websocket_stream.py` and `... --client` to see it live.
+Client → server: `{"type":"auth","token":"..."}` (first message, only when a token is set), `{"type":"subscribe","events":["pinch_start","frame"]}` narrows that client (`["*"]` = all) and `{"type":"ping"}` answers `{"type":"pong"}`. Landmarks are normalised 0–1; `frame` messages are throttled by `max_stream_hz`. Run `python examples/03_websocket_stream.py` and `... --client` to see it live.
 
 ---
 
@@ -459,9 +510,11 @@ open_ai_hci/
   engine.py        orchestration loop, FPS manager, error isolation
   event_bus.py     typed pub/sub
   config.py        dataclass config, YAML/JSON, calibration profiles
+  plugins.py       entry-point plugin discovery (sensors / processors / actions)
+  selftest.py      `open-ai-hci selftest`
   sensors/         hand_sensor · face_sensor (blink, head pose) · pose_sensor · object_sensor · MediaPipe backends
-  processors/      smoothing · gesture_rules · app_context · ai/ (onnx_classifier, llm_router, voice_intent, multimodal_agent)
-  actions/         os_mouse · os_keyboard · websocket_bridge
+  processors/      smoothing · gesture_rules · dwell · app_context · ai/ (onnx_classifier, llm_router, voice_intent, multimodal_agent)
+  actions/         os_mouse · os_keyboard · websocket_bridge · audit_log
   ui/              hud (diagnostic overlay) · overlay (shared drawing) · gui + gui_model (tkinter control panel)
   features.py      landmark features shared by training and inference
   recording.py     dataset writer/loader (`open-ai-hci record`)
@@ -477,7 +530,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite needs no camera, display or model downloads: detectors and PyAutoGUI are replaced by scripted fakes, and the MediaPipe Tasks adapters run against the real installed MediaPipe classes. It covers the rule math (including the prototype-equivalence replay), event bus, smoothing filters, config, the engine loop on synthetic video, actions, the WebSocket server with a real client, the AI plugins (including a real ONNX round trip and a training run), the LLM router against mocked HTTP and a real local test server (the built-in model against a mocked `llama_cpp`, so CI needs no model or compiler), per-app profiles, two-hand gestures, the object / pose sensors, the browser client against the real bridge (through Node),  the voice processor, and the HUD. The tkinter tests drive the real window and skip themselves when there is no display (on Linux CI: `xvfb-run pytest`). GitHub Actions runs the suite on Linux, Windows and macOS.
+The suite needs no camera, display or model downloads: detectors and PyAutoGUI are replaced by scripted fakes, and the MediaPipe Tasks adapters run against the real installed MediaPipe classes. It covers the rule math (including the prototype-equivalence replay), event bus, smoothing filters, config, the engine loop on synthetic video, actions, the WebSocket server with a real client, the AI plugins (including a real ONNX round trip and a training run), the LLM router against mocked HTTP and a real local test server (the built-in model against a mocked `llama_cpp`, so CI needs no model or compiler), per-app profiles, two-hand gestures, the object / pose sensors, the browser client against the real bridge (through Node),  the voice processor, and the HUD. The tkinter tests drive the real window and skip themselves when there is no display (on Linux CI: `xvfb-run pytest`). GitHub Actions runs the suite on Linux, Windows and macOS, plus `open-ai-hci selftest`. Run `open-ai-hci selftest --hardware` on your own machine to check the parts CI cannot: the real camera and MediaPipe.
 
 ## Troubleshooting
 

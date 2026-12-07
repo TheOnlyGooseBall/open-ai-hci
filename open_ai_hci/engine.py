@@ -29,12 +29,14 @@ import numpy as np
 
 from ._component import Component
 from .actions._pyautogui import load_pyautogui
+from .actions.audit_log import AuditLog
 from .actions.base import BaseAction
 from .actions.os_keyboard import OSKeyboardAction
 from .actions.os_mouse import OSMouseAction
 from .config import HCIConfig
 from .event_bus import Event, EventBus, EventCallback, EventName
 from .processors.base import BaseProcessor
+from .processors.dwell import DwellClickProcessor
 from .processors.gesture_rules import GestureRulesProcessor
 from .processors.smoothing import SmoothingProcessor
 from .sensors.base import BaseSensor
@@ -124,6 +126,9 @@ class HCIEngine:
             self.add_processor(p)
         for a in actions if actions is not None else self._default_actions():
             self.add_action(a)
+        if sensors is None and processors is None and actions is None:  # config-driven plugins only extend the default pipeline
+            for plugin_name in self.config.plugins.load:
+                self.add_plugin(plugin_name, **self.config.plugins.options.get(plugin_name, {}))
 
         self.frame_index = 0  # counts every captured frame, like the prototype's frame_count
         self.processed_frames = 0
@@ -155,7 +160,7 @@ class HCIEngine:
 
     def _default_processors(self) -> list[BaseProcessor]:
         cfg = self.config
-        procs: list[BaseProcessor] = [SmoothingProcessor(), GestureRulesProcessor()]
+        procs: list[BaseProcessor] = [SmoothingProcessor(), GestureRulesProcessor(), DwellClickProcessor()]
         # optional AI layers are imported lazily and switched on from the configuration
         if cfg.onnx.enabled and cfg.onnx.model_path:
             from .processors.ai.onnx_classifier import ONNXGestureClassifier
@@ -186,9 +191,13 @@ class HCIEngine:
             actions.append(
                 WebSocketBridge(
                     ws.host, ws.port, events=ws.events or None, stream_landmarks=ws.stream_landmarks,
-                    max_stream_hz=ws.max_stream_hz or None,
+                    max_stream_hz=ws.max_stream_hz or None, token=ws.token or None,
+                    allowed_origins=ws.allowed_origins or None,
                 )
             )
+        if self.config.audit.enabled:
+            au = self.config.audit
+            actions.append(AuditLog(au.path, events=au.events or None, max_mb=au.max_mb))
         return actions
 
     # ------------------------------------------------------------------ composition
@@ -206,6 +215,15 @@ class HCIEngine:
         if getattr(self, "_setup_done", False):
             action.setup()
         return action
+
+    def add_plugin(self, name: str, **options: Any) -> Component:
+        """Load an installed third-party plugin by its entry-point name and add it to the right layer.
+
+        ``options`` become the constructor's keyword arguments. See :mod:`open_ai_hci.plugins`.
+        """
+        from . import plugins
+
+        return plugins.add_to_engine(self, name, options)
 
     def _add(self, bucket: list[Any], component: C) -> C:
         component.attach(self)

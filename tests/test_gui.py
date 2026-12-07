@@ -1,6 +1,7 @@
 """The tkinter skin, driven for real when a display is available (skipped otherwise)."""
 from __future__ import annotations
 
+import os
 import sys
 import time
 
@@ -194,6 +195,14 @@ def test_record_dialog_refuses_while_engine_runs(root, panel):
     assert "Stop the engine" in panel.message_var.get()
 
 
+# On a headless macOS CI runner a Tk Toplevel makes root.update() block forever (found by the faulthandler dump of the
+# first macOS run). The dialog's logic is plain Python; these two tests still run on Linux, Windows and a real Mac desktop.
+needs_toplevel = pytest.mark.skipif(
+    sys.platform == "darwin" and bool(os.environ.get("CI")), reason="Tk Toplevel blocks in update() on headless macOS CI runners"
+)
+
+
+@needs_toplevel
 def test_record_and_train_dialogs_run_subprocess_and_adopt_model(root, panel, monkeypatch):
     created = []
     real = gui_module._SubprocessDialog
@@ -218,6 +227,7 @@ def test_record_and_train_dialogs_run_subprocess_and_adopt_model(root, panel, mo
     dlg.close()
 
 
+@needs_toplevel
 def test_dialog_validation_errors_are_logged(root, panel, monkeypatch):
     created = []
     real = gui_module._SubprocessDialog

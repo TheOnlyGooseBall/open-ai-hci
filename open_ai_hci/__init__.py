@@ -13,11 +13,13 @@ Five lines to a working touchless mouse::
 Architecture: ``Sensors -> Processors -> Actions`` connected by a typed event bus.
 """
 from ._version import __version__
-from .actions import BaseAction, OSKeyboardAction, OSMouseAction, WebSocketBridge
+from .actions import AuditLog, BaseAction, OSKeyboardAction, OSMouseAction, WebSocketBridge
 from .config import (
     PROFILES,
     AppsConfig,
+    AuditConfig,
     CameraConfig,
+    DwellConfig,
     FaceConfig,
     HandConfig,
     HCIConfig,
@@ -27,6 +29,7 @@ from .config import (
     MouseConfig,
     ObjectConfig,
     OnnxConfig,
+    PluginsConfig,
     PoseConfig,
     ScreenConfig,
     SmoothingConfig,
@@ -38,6 +41,7 @@ from .event_bus import Event, EventBus, EventType
 from .processors import (
     AppContextProcessor,
     BaseProcessor,
+    DwellClickProcessor,
     EMAFilter,
     GestureRulesProcessor,
     KalmanFilter1D,
@@ -55,16 +59,16 @@ __all__ = [
     "HCIEngine", "FPSCounter", "Event", "EventBus", "EventType",
     # config
     "HCIConfig", "CameraConfig", "HandConfig", "FaceConfig", "PoseConfig", "SmoothingConfig",
-    "MouseConfig", "ScreenConfig", "HUDConfig", "MediaPipeConfig", "OnnxConfig", "VoiceConfig", "LLMConfig", "ObjectConfig", "AppsConfig", "WebSocketConfig", "PROFILES",
+    "MouseConfig", "ScreenConfig", "HUDConfig", "MediaPipeConfig", "OnnxConfig", "VoiceConfig", "LLMConfig", "ObjectConfig", "AppsConfig", "WebSocketConfig", "DwellConfig", "AuditConfig", "PluginsConfig", "PROFILES",
     # sensors
     "BaseSensor", "HandSensor", "FaceSensor", "PoseSensor", "ObjectSensor",
     # processors
-    "BaseProcessor", "SmoothingProcessor", "GestureRulesProcessor", "AppContextProcessor",
+    "BaseProcessor", "SmoothingProcessor", "GestureRulesProcessor", "AppContextProcessor", "DwellClickProcessor",
     "EMAFilter", "OneEuroFilter", "KalmanFilter1D",
     # optional AI plugins (import safely without their dependencies)
     "ONNXGestureClassifier", "MultimodalAgent", "VoiceListener", "Intent", "LLMRouter", "BuiltinProvider",
     # actions
-    "BaseAction", "OSMouseAction", "OSKeyboardAction", "WebSocketBridge",
+    "BaseAction", "OSMouseAction", "OSKeyboardAction", "WebSocketBridge", "AuditLog",
     # ui
     "HUD", "OverlayOptions",
     # data types

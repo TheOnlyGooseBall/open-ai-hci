@@ -2,7 +2,10 @@ import pytest
 from conftest import FakePyAutoGUI
 
 from open_ai_hci import MouseConfig, OSKeyboardAction, OSMouseAction
+from open_ai_hci.actions import os_mouse
 from open_ai_hci.actions.os_keyboard import parse_hotkey
+
+REAL_DEFAULT_DRAG_EVENTS = os_mouse._default_drag_events  # captured before the autouse fixture neutralises it
 
 
 @pytest.fixture
@@ -181,7 +184,7 @@ def test_scroll_and_voice_intents(bare_engine, mouse, fake_pag):
 
 
 def test_config_switches_control_subscriptions(bare_engine, fake_pag):
-    cfg = MouseConfig(left_click_on_pinch=False, right_click_on_pinch=False, right_click_on_flick=False, handle_intents=False, zoom_with_ctrl_wheel=False)
+    cfg = MouseConfig(left_click_on_pinch=False, right_click_on_pinch=False, right_click_on_flick=False, handle_intents=False, zoom_with_ctrl_wheel=False, click_on_dwell=False)
     act = bare_engine.add_action(OSMouseAction(cfg, pyautogui_module=fake_pag, wheel_unit=1))
     assert set(act.subscriptions()) == {"cursor_move", "scroll"}
 
@@ -255,3 +258,22 @@ def test_keyboard_intents(bare_engine, keyboard, fake_pag):
 def test_default_wheel_unit_follows_the_platform(monkeypatch, fake_pag, platform, expected):
     monkeypatch.setattr("open_ai_hci.actions.os_mouse.sys.platform", platform)
     assert OSMouseAction(pyautogui_module=fake_pag).wheel_unit == expected
+
+
+@pytest.mark.parametrize("platform,expected", [("darwin", True), ("linux", False), ("win32", False)])
+def test_drag_events_default_is_on_only_for_macos(monkeypatch, fake_pag, platform, expected):
+    monkeypatch.setattr(os_mouse.sys, "platform", platform)
+    assert REAL_DEFAULT_DRAG_EVENTS() is expected
+    monkeypatch.setattr(os_mouse, "_default_drag_events", REAL_DEFAULT_DRAG_EVENTS)
+    assert OSMouseAction(pyautogui_module=fake_pag, wheel_unit=1).drag_events is expected
+
+
+def test_failsafe_during_a_macos_style_drag_releases_and_stops(bare_engine, mouse, fake_pag):
+    mouse.drag_events = True
+    alerts = []
+    bare_engine.on("alert", alerts.append)
+    bare_engine.emit("pinch_start", x=1, y=1, distance=1.0, handedness="Right")
+    fake_pag.raise_on = "dragTo"
+    bare_engine.emit("cursor_move", x=0, y=0, raw_x=0, raw_y=0)
+    assert bare_engine._stop.is_set() and "FAILSAFE" in alerts[-1].text
+    assert not mouse.is_mouse_down and fake_pag.calls[-1][0] == "mouseUp"

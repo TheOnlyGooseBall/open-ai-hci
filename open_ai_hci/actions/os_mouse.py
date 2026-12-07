@@ -16,6 +16,11 @@ __all__ = ["OSMouseAction"]
 logger = logging.getLogger("open_ai_hci")
 
 
+def _default_drag_events() -> bool:
+    """macOS apps only see a drag if they receive drag events, so moving with the button held uses ``dragTo`` there."""
+    return sys.platform == "darwin"
+
+
 class OSMouseAction(BaseAction):
     """Moves the real cursor, clicks, drags and scrolls in response to gesture events.
 
@@ -67,7 +72,7 @@ class OSMouseAction(BaseAction):
         super().__init__()
         self._cfg = config
         self.clamp_margin = clamp_margin
-        self.drag_events = sys.platform == "darwin" if drag_events is None else drag_events
+        self.drag_events = _default_drag_events() if drag_events is None else drag_events
         self.wheel_unit = (120 if sys.platform == "win32" else 1) if wheel_unit is None else wheel_unit
         self._pag: Any = pyautogui_module
         self._mouse_down = False
@@ -105,6 +110,8 @@ class OSMouseAction(BaseAction):
             subs["pinch_end"] = self._on_pinch_end
         if self.cfg.right_click_on_pinch:
             subs["right_click"] = self._on_right_click
+        if self.cfg.click_on_dwell:
+            subs["dwell_click"] = self._on_dwell_click
         if self.cfg.right_click_on_flick:
             subs["head_flick"] = self._on_flick
         if self.cfg.handle_intents:
@@ -187,6 +194,16 @@ class OSMouseAction(BaseAction):
         if self._mouse_down:
             self._mouse_down = False
             self._safe(self._pag.mouseUp, button="left")
+
+    def _on_dwell_click(self, event: Event) -> None:
+        """Accessibility dwell click (``DwellClickProcessor``): click where the cursor rested."""
+        button = str(event.get("button", "left"))
+        if button == "double":
+            ok = self._safe(self._pag.doubleClick, button="left")
+        else:
+            ok = self._safe(self._pag.click, button="right" if button == "right" else "left")
+        if ok:
+            self.emit("alert", text=f"dwell {button} click")
 
     def _on_flick(self, event: Event) -> None:
         if self._safe(self._pag.click, button="right"):

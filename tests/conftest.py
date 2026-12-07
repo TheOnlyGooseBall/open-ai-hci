@@ -193,3 +193,9 @@ def names(events) -> list[str]:
 
 
 ns = SimpleNamespace  # tiny convenience for ad-hoc fakes
+
+
+@pytest.fixture(autouse=True)
+def _platform_neutral_mouse(monkeypatch):
+    """Tests describe the portable behaviour (``moveTo`` while held); macOS' ``dragTo`` mode has its own tests."""
+    monkeypatch.setattr("open_ai_hci.actions.os_mouse._default_drag_events", lambda: False)

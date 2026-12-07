@@ -253,7 +253,7 @@ def test_default_pipeline_and_string_profile():
     flick = HCIConfig()
     flick.face.flick_enabled = True
     assert [c.name for c in HCIEngine(flick).sensors] == ["hand", "face"]
-    assert [c.name for c in e.processors] == ["smoothing", "gesture_rules"]
+    assert [c.name for c in e.processors] == ["smoothing", "gesture_rules", "dwell"]
     assert [c.name for c in e.actions] == ["os_mouse"]
     assert e.config.smoothing.kind == "one_euro"
     off = HCIEngine(HCIConfig(mouse=MouseConfig(enabled=False)))

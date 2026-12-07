@@ -165,8 +165,14 @@ class ControlPanel:
         self.ws_port_var = tk.StringVar()
         ttk.Spinbox(port_row, from_=1024, to=65535, width=8, textvariable=self.ws_port_var).pack(side="left", padx=6)
         self.ws_port_var.trace_add("write", lambda *_: None if self._busy_setting else self._say(self.model.set_text("ws_port", self.ws_port_var.get())))
+        token_row = ttk.Frame(ws)
+        token_row.pack(fill="x", pady=(4, 0))
+        ttk.Label(token_row, text="Access token (optional):").pack(side="left")
+        self.ws_token_var = tk.StringVar()
+        ttk.Entry(token_row, textvariable=self.ws_token_var, width=26, show="*").pack(side="left", padx=6)
+        self.ws_token_var.trace_add("write", lambda *_: None if self._busy_setting else self._say(self.model.set_text("ws_token", self.ws_token_var.get())))
         ttk.Label(
-            ws, text="Listens on 127.0.0.1 only (this computer). Needs: pip install \"open-ai-hci[ai]\". Applies after Stop, then Start.\n"
+            ws, text="Listens on 127.0.0.1 only (this computer). With a token, clients connect to ws://127.0.0.1:PORT/?token=... Needs: pip install \"open-ai-hci[ai]\". Applies after Stop, then Start.\n"
             "Open integrations/web/demo.html in a browser to see the live hand skeleton.",
             foreground="#666666", justify="left", wraplength=520,
         ).pack(anchor="w", pady=(6, 0))
@@ -187,7 +193,7 @@ class ControlPanel:
     # ============================================================ tab: core vision
     def _build_vision_tab(self, parent: Any) -> None:
         ttk = self.ttk
-        for name in ("hand_cursor", "left_click", "right_pinch", "palm_pause", "two_hand", "hud"):
+        for name in ("hand_cursor", "left_click", "right_pinch", "palm_pause", "two_hand", "hud", "dwell", "audit"):
             self._add_flag(parent, name)
         if not self.model.hud_supported:
             self.hud_check.state(["disabled"])
@@ -195,7 +201,8 @@ class ControlPanel:
         ttk.Separator(parent).pack(fill="x", pady=12)
         self._add_slider(parent, "smoothing")
         self._add_slider(parent, "pinch")
-        ttk.Label(parent, text="Slider changes apply instantly to a running engine.", foreground="#666666").pack(anchor="w", pady=(8, 0))
+        self._add_slider(parent, "dwell_time")
+        ttk.Label(parent, text="Slider changes apply instantly to a running engine. The audit log (open-ai-hci-audit.jsonl) applies after Stop, then Start.", foreground="#666666").pack(anchor="w", pady=(8, 0))
 
     def _add_flag(self, parent: Any, name: str, *, pack: bool = True) -> Any:
         tk, ttk = self.tk, self.ttk
@@ -690,6 +697,7 @@ class ControlPanel:
             self.save_key_var.set(m.save_api_key)
             self.camera_var.set(str(m.cfg.camera.source))
             self.ws_port_var.set(str(m.cfg.websocket.port))
+            self.ws_token_var.set(m.cfg.websocket.token)
             self.builtin_var.set(m.builtin_label())
             self.gguf_var.set(m.cfg.llm.model_path)
         finally:

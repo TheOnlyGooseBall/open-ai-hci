@@ -746,3 +746,45 @@ def test_app_profiles_survive_save_and_reload(tmp_path):
 def test_active_window_helper_never_raises(monkeypatch):
     monkeypatch.setattr("open_ai_hci.processors.app_context.get_active_window", lambda: ("chrome", "Docs"))
     assert ControlPanelModel.active_window() == ("chrome", "Docs")
+
+
+# ------------------------------------------------------------------------ v0.4: dwell, audit, bridge token
+def test_dwell_and_audit_flags_and_dwell_slider_map_onto_the_config(tmp_path):
+    m = model_with(tmp_path)
+    assert not m.get_flag("dwell") and not m.get_flag("audit")
+    assert m.set_flag("dwell", True) == "" and m.cfg.dwell.enabled
+    assert m.set_flag("audit", True) == "" and m.cfg.audit.enabled
+    assert SLIDERS["dwell_time"][1:3] == (0.4, 3.0)
+    assert m.set_value("dwell_time", 1.55) == "" and m.cfg.dwell.dwell_s == pytest.approx(1.6, abs=0.051)
+    assert m.set_value("dwell_time", 99) == "" and m.cfg.dwell.dwell_s == 3.0  # clamped to the slider range
+    assert m.get_value("dwell_time") == 3.0
+
+
+def test_dwell_applies_live_but_audit_needs_a_restart(tmp_path):
+    m = model_with(tmp_path)
+    running(m)
+    m.set_flag("dwell", True)
+    assert not m.restart_required  # the dwell processor is always in the pipeline; it just starts reacting
+    m.set_flag("audit", True)
+    assert m.restart_required
+    m.stop()
+
+
+def test_ws_token_field_and_its_restart_hint(tmp_path):
+    m = model_with(tmp_path)
+    assert m.set_text("ws_token", "  secret  ") == "" and m.cfg.websocket.token == "secret"
+    running(m)
+    assert not m.restart_required
+    m.set_text("ws_token", "other")
+    assert m.restart_required
+    m.stop()
+
+
+def test_the_bridge_refuses_a_non_loopback_host_without_a_token_in_the_gui_path(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPEN_AI_HCI_WS_TOKEN", raising=False)
+    m = model_with(tmp_path)
+    m.cfg.websocket.host = "0.0.0.0"
+    problem = m.set_flag("websocket", True)
+    assert "token" in problem  # the user sees why instead of an engine that silently fails to start
+    m.set_text("ws_token", "x")
+    assert m.set_text("ws_token", "x") == ""

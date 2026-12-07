@@ -10,6 +10,7 @@ jobs:
   # the built-in LLM is tested against a mocked llama_cpp, so CI needs no model download or compiler).
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20  # a hung test must fail the job, not block it for hours
     strategy:
       fail-fast: false
       matrix:
@@ -26,14 +27,16 @@ jobs:
           pip install -e ".[dev]"
       - name: Lint
         run: ruff check open_ai_hci tests examples tools
-      - name: Test (Linux: virtual display for the tkinter tests)
+      - name: "Test (Linux: virtual display for the tkinter tests)"
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y xvfb python3-tk
-          xvfb-run -a pytest
+          sudo apt-get update && sudo apt-get install -y xvfb python3-tk libegl1 libgles2 libgl1
+          xvfb-run -a pytest --tb=short --timeout=120 --timeout-method=thread
       - name: Test
         if: runner.os != 'Linux'
-        run: pytest
+        run: pytest -v --tb=short --timeout=120 --timeout-method=thread  # a hung test dumps all stacks and fails the run in 2 minutes
+      - name: Selftest (no camera needed)
+        run: python -m open_ai_hci selftest
       - name: Core imports without optional AI dependencies
         run: |
           pip uninstall -y onnxruntime websockets pillow

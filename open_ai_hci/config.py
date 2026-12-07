@@ -22,6 +22,7 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import typing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,9 @@ __all__ = [
     "ObjectConfig",
     "AppsConfig",
     "WebSocketConfig",
+    "PluginsConfig",
+    "DwellConfig",
+    "AuditConfig",
     "SmoothingConfig",
     "MouseConfig",
     "ScreenConfig",
@@ -192,6 +196,11 @@ class WebSocketConfig:
     Listens on ``host`` (loopback by default: nothing outside this computer can connect; there is no authentication,
     so only change it on a network you trust). ``stream_landmarks`` also sends the per-frame hand / pose / object data
     that the browser skeleton demo and the Unity receiver draw. ``events`` empty = the standard list.
+
+    v0.4 security: set ``token`` (or the ``OPEN_AI_HCI_WS_TOKEN`` environment variable) and every client must present it,
+    either as ``ws://host:port/?token=...`` or as a first ``{"type": "auth", "token": "..."}`` message. A token is
+    **required** whenever ``host`` is not a loopback address. ``allowed_origins`` (empty = any) restricts which web pages
+    may connect, e.g. ``["http://localhost:8000"]``; native clients that send no ``Origin`` header are unaffected.
     """
 
     enabled: bool = False
@@ -200,6 +209,49 @@ class WebSocketConfig:
     stream_landmarks: bool = True
     max_stream_hz: float = 30.0
     events: list[str] = field(default_factory=list)
+    token: str = ""
+    allowed_origins: list[str] = field(default_factory=list)
+
+
+@dataclass
+class PluginsConfig:
+    """Opt-in third-party plugins (see ``open_ai_hci/plugins.py``). Nothing installed is ever loaded unless named here.
+
+    ``load`` lists entry-point names (``open-ai-hci plugins`` shows what is installed); ``options`` maps a plugin name to
+    the keyword arguments passed to its constructor.
+    """
+
+    load: list[str] = field(default_factory=list)
+    options: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class DwellConfig:
+    """Dwell click (accessibility): hold the cursor still and it clicks, no pinch needed. Off by default.
+
+    The cursor must stay within ``radius_px`` (screen pixels) for ``dwell_s`` seconds. After a click the cursor has to
+    leave the radius before another can fire. ``button``: ``"left"`` | ``"right"`` | ``"double"``. Dwell never fires while
+    paused, while a pinch is held, or when the hand is lost.
+    """
+
+    enabled: bool = False
+    radius_px: float = 30.0
+    dwell_s: float = 1.0
+    button: str = "left"
+
+
+@dataclass
+class AuditConfig:
+    """Append-only JSON-lines log of what the framework *did* (clicks, typed keys, LLM actions, pause, bridge clients). Off by default.
+
+    ``events`` empty = the standard list (see ``open_ai_hci/actions/audit_log.py``). Cursor movement and raw frames are never
+    logged. ``max_mb`` rotates the file to ``<path>.1`` once it grows past that size (0 = never).
+    """
+
+    enabled: bool = False
+    path: str = "open-ai-hci-audit.jsonl"
+    events: list[str] = field(default_factory=list)
+    max_mb: float = 5.0
 
 
 @dataclass
@@ -229,6 +281,7 @@ class MouseConfig:
     right_click_on_flick: bool = False  # v0.1 behaviour: click on every "head_flick" event
     handle_intents: bool = True  # react to "intent" events (voice / VLM / LLM agent)
     zoom_with_ctrl_wheel: bool = True  # two-hand pinch zoom ("zoom" events) = Ctrl + mouse wheel
+    click_on_dwell: bool = True  # honour "dwell_click" events (only produced when DwellConfig.enabled)
 
 
 @dataclass
@@ -421,6 +474,9 @@ class HCIConfig:
     object: ObjectConfig = field(default_factory=ObjectConfig)
     apps: AppsConfig = field(default_factory=AppsConfig)
     websocket: WebSocketConfig = field(default_factory=WebSocketConfig)
+    dwell: DwellConfig = field(default_factory=DwellConfig)
+    audit: AuditConfig = field(default_factory=AuditConfig)
+    plugins: PluginsConfig = field(default_factory=PluginsConfig)
     log_level: str = "WARNING"
 
     # ------------------------------------------------------------- construction
@@ -533,6 +589,15 @@ class HCIConfig:
         check(0 <= ws.port <= 65535, "websocket.port must be between 0 and 65535")
         check(bool(ws.host.strip()), "websocket.host must not be empty")
         check(ws.max_stream_hz >= 0, "websocket.max_stream_hz must be >= 0 (0 = every frame)")
+        if ws.enabled and not _is_loopback(ws.host):
+            check(bool(ws.token or os.environ.get("OPEN_AI_HCI_WS_TOKEN")),
+                  "websocket.token (or OPEN_AI_HCI_WS_TOKEN) is required when websocket.host is not a loopback address")
+        dw, au, pl = self.dwell, self.audit, self.plugins
+        check(dw.radius_px > 0 and dw.dwell_s > 0, "dwell.radius_px and dwell.dwell_s must be positive")
+        check(dw.button in ("left", "right", "double"), "dwell.button must be left|right|double")
+        check(bool(au.path.strip()) and au.max_mb >= 0, "audit.path must not be empty and audit.max_mb must be >= 0")
+        check(all(isinstance(n, str) and n for n in pl.load), "plugins.load must be a list of plugin names")
+        check(all(isinstance(v, dict) for v in pl.options.values()), "plugins.options.<name> must be a mapping")
         check(s.kind in ("ema", "one_euro", "kalman", "none"), "smoothing.kind must be ema|one_euro|kalman|none")
         check(0.0 < s.alpha <= 1.0, "smoothing.alpha must be in (0, 1]")
         check(0.0 <= s.screen_margin < 0.5, "smoothing.screen_margin must be in [0, 0.5)")
@@ -557,6 +622,12 @@ class HCIConfig:
         if errors:
             raise ValueError("Invalid HCIConfig:\n  - " + "\n  - ".join(errors))
         return self
+
+
+def _is_loopback(host: str) -> bool:
+    """``True`` for addresses only this computer can reach (``127.x.x.x``, ``::1``, ``localhost``)."""
+    h = host.strip().lower().strip("[]")
+    return h in ("localhost", "::1") or h.startswith("127.")
 
 
 # ------------------------------------------------------------------ dict -> dataclass
