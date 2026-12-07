@@ -27,14 +27,18 @@ jobs:
           pip install -e ".[dev]"
       - name: Lint
         run: ruff check open_ai_hci tests examples tools
+      - name: Diagnose early failures (macOS only, temporary)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: pytest tests/test_actions.py tests/test_engine.py -q --tb=short --timeout=60 --timeout-method=thread
       - name: "Test (Linux: virtual display for the tkinter tests)"
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y xvfb python3-tk libegl1 libgles2 libgl1
-          xvfb-run -a pytest -o faulthandler_timeout=90
+          xvfb-run -a pytest --tb=short --timeout=120 --timeout-method=thread
       - name: Test
         if: runner.os != 'Linux'
-        run: pytest -o faulthandler_timeout=90 -v  # dumps every thread's stack if one test runs longer than 90 s
+        run: pytest -v --tb=short --timeout=120 --timeout-method=thread  # a hung test dumps all stacks and fails the run in 2 minutes
       - name: Selftest (no camera needed)
         run: python -m open_ai_hci selftest
       - name: Core imports without optional AI dependencies
