@@ -1,11 +1,21 @@
 name: release
 
-# Push a tag such as v0.4.0 to build, check and publish to PyPI.
-# One-time setup on PyPI: add a "trusted publisher" for this repository (workflow: release.yml, environment: pypi);
-# no API token is stored anywhere. Create the "pypi" environment under Settings -> Environments (optionally with a required reviewer).
+# Push a tag such as v0.4.0 and this workflow:
+#   1. builds the wheel + source archive and smoke-tests the wheel in a clean environment,
+#   2. builds open-ai-hci.exe (Windows, PyInstaller) and smoke-tests it (--version, selftest, the GUI starts),
+#   3. creates the GitHub release with the notes from CHANGELOG.md and attaches the wheel, sdist and .exe,
+#   4. publishes to PyPI only if the repository variable PUBLISH_TO_PYPI is "true"
+#      (one-time setup: PyPI trusted publisher for this repository, workflow release.yml, environment pypi).
+# It also runs (build + exe only, nothing is published) on pull requests that touch the packaging files.
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - "tools/exe_entry.py"
+      - ".github/workflows/release.yml"
+      - "pyproject.toml"
+  workflow_dispatch:
 
 jobs:
   build:
@@ -15,7 +25,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Tag matches the package version
+      - name: Tag matches the package version and the changelog
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           python - <<'PY'
           import os, re, pathlib
@@ -40,8 +51,52 @@ jobs:
           name: dist
           path: dist/
 
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[ai,gui]" pyinstaller
+      - name: Build open-ai-hci.exe
+        run: >
+          pyinstaller --noconfirm --onefile --name open-ai-hci
+          --collect-all mediapipe --collect-submodules open_ai_hci --collect-submodules websockets
+          --hidden-import pyautogui --hidden-import PIL.ImageTk --hidden-import onnxruntime
+          --exclude-module pkg_resources --exclude-module setuptools
+          --exclude-module sklearn --exclude-module skl2onnx --exclude-module torch
+          tools/exe_entry.py
+      - name: Smoke test the executable
+        run: |
+          dist\open-ai-hci.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "--version failed" }
+          dist\open-ai-hci.exe selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+          dist\open-ai-hci.exe -m open_ai_hci record --help
+          if ($LASTEXITCODE -ne 0) { throw "the record re-launch path failed" }
+          dist\open-ai-hci.exe doctor
+          Write-Host "doctor exit code: $LASTEXITCODE (informational: the runner has no camera)"
+          $global:LASTEXITCODE = 0
+      - name: The control panel opens when the exe is started without arguments
+        run: |
+          $p = Start-Process dist\open-ai-hci.exe -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { throw "the GUI exited early with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "GUI was still running after 20 s"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: dist/open-ai-hci.exe
+
   publish:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_TO_PYPI == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -54,16 +109,37 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   github-release:
-    needs: build
+    needs: [build, exe]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist/
-      - name: Create the GitHub release with the built files
+      - uses: actions/download-artifact@v4
+        with:
+          name: exe
+          path: exe/
+      - name: Release notes from CHANGELOG.md
+        run: |
+          python - <<'PY'
+          import os, re, pathlib
+          ver = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text()
+          section = re.search(rf"^## \[{re.escape(ver)}\]\n(.*?)(?=^## \[|\Z)", text, re.S | re.M).group(1).strip()
+          pathlib.Path("notes.md").write_text(section + "\n\nSee CHANGELOG.md for all versions.\n")
+          PY
+      - name: Create (or update) the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          mv exe/open-ai-hci.exe "exe/open-ai-hci-${GITHUB_REF_NAME}-windows-x64.exe"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* exe/*.exe --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* exe/*.exe --title "$GITHUB_REF_NAME" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+          fi
