@@ -199,3 +199,35 @@ ns = SimpleNamespace  # tiny convenience for ad-hoc fakes
 def _platform_neutral_mouse(monkeypatch):
     """Tests describe the portable behaviour (``moveTo`` while held); macOS' ``dragTo`` mode has its own tests."""
     monkeypatch.setattr("open_ai_hci.actions.os_mouse._default_drag_events", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_internet(monkeypatch):
+    """The suite must never touch the real internet (e.g. start the ~400 MB built-in model download from a router's
+    warm-up thread: it passed where the host was blocked and hung on a CI runner with open internet).
+
+    Loopback URLs (the tests' own fake servers) still work, and tests that stub ``urlopen`` / ``huggingface_hub``
+    themselves override this guard because their monkeypatch is applied later.
+    """
+    import urllib.error
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    real_urlopen = urllib.request.urlopen
+
+    def guarded_urlopen(url, *args, **kwargs):
+        target = url if isinstance(url, str) else getattr(url, "full_url", "")
+        if (urlsplit(target).hostname or "") not in ("127.0.0.1", "localhost", "::1"):
+            raise urllib.error.URLError(f"network access is disabled in the test suite ({target})")
+        return real_urlopen(url, *args, **kwargs)
+
+    monkeypatch.setattr(urllib.request, "urlopen", guarded_urlopen)
+    try:
+        import huggingface_hub
+    except ImportError:
+        return
+
+    def refuse(*args, **kwargs):
+        raise OSError("network access is disabled in the test suite (huggingface_hub)")
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", refuse)

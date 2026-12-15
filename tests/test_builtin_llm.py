@@ -719,3 +719,14 @@ def test_capture_without_pillow_returns_none(monkeypatch):
     monkeypatch.setitem(sys.modules, "PIL", None)
     monkeypatch.setitem(sys.modules, "PIL.ImageGrab", None)
     assert capture_cursor_crop(10, 10) is None
+
+
+def test_the_suite_cannot_reach_the_internet(tmp_path):
+    """Guard for the guard: a router built with the default (downloading) provider must fail fast, not download."""
+    import urllib.error
+    import urllib.request
+
+    with pytest.raises(urllib.error.URLError, match="disabled in the test suite"):
+        urllib.request.urlopen("https://huggingface.co/x", timeout=5)  # noqa: S310
+    with pytest.raises(GGUFUnavailableError):
+        ensure_gguf("qwen2.5-0.5b", cache=str(tmp_path / "empty"))  # the real download path, now refused immediately
