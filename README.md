@@ -16,7 +16,7 @@ That is a working touchless mouse: your index finger moves the cursor, a thumb +
 
 Prefer buttons to code? Run **`open-ai-hci gui`** for a desktop control panel (built-in `tkinter`, no extra dependencies).
 
-**New in v0.4.0:** a **plugin system** (third-party sensors / processors / actions via entry points), a **token and origin check for the WebSocket bridge**, an **audit log** of everything the framework did, **dwell click** for hands that cannot pinch, and **`open-ai-hci selftest`** to verify an installation end to end. See [What's new in v0.4.0](#whats-new-in-v040) and the [CHANGELOG](CHANGELOG.md).
+**New in v0.4.0:** a **Windows `.exe`** (no Python needed), a **plugin system** (third-party sensors / processors / actions via entry points), a **token and origin check for the WebSocket bridge**, an **audit log** of everything the framework did, **dwell click** for hands that cannot pinch, and **`open-ai-hci selftest`** to verify an installation end to end. See [What's new in v0.4.0](#whats-new-in-v040), the [CHANGELOG](CHANGELOG.md) and [Versions](#versions-and-downloads).
 
 **v0.3.0 added:** a **built-in offline micro-LLM** (no Ollama, no key, no internet after one 400 MB download), **per-app gesture profiles** that follow the window you are using, **two-hand gestures** (pinch-zoom, two-fist pause), left / right hand events, optional **object and full-body tracking**, a **Live Camera View** in the GUI, an optional cursor screenshot for vision models, and drop-in **Unity** and **browser** integrations. See [What's new in v0.3.0](#whats-new-in-v030).
 
@@ -27,6 +27,12 @@ Desktop apps and games (camera input without writing vision code), accessibility
 ---
 
 ## Install
+
+**Windows, no Python:** download `open-ai-hci-vX.Y.Z-windows-x64.exe` from the [Releases page](https://github.com/TheOnlyGooseBall/open-ai-hci/releases) and double-click it for the control panel (see [The Windows executable](#the-windows-executable)). **Any platform with Python 3.10+:** use a wheel from the same page or a clone:
+
+```bash
+pip install open_ai_hci-0.4.0-py3-none-any.whl     # the wheel attached to a release
+```
 
 ```bash
 git clone https://github.com/TheOnlyGooseBall/open-ai-hci
@@ -43,7 +49,7 @@ pip install -e ".[all]"       # everything optional
 **Built-in offline LLM (`provider="builtin"`).** Install the extra, then pick *Built-in Offline Micro-LLM* in the GUI's *LLM Integration* tab (it is the default provider) or set `llm.provider = "builtin"`:
 
 ```bash
-pip install -e ".[local-llm]"      # from a clone;  pip install "open-ai-hci[local-llm]"  from PyPI
+pip install -e ".[local-llm]"      # from a clone (a release wheel works too: pip install "open_ai_hci-0.4.0-py3-none-any.whl[local-llm]")
 open-ai-hci gui                    # LLM Integration -> Download / Load Model
 ```
 
@@ -54,6 +60,8 @@ Check your setup at any time:
 ```bash
 python -m open_ai_hci doctor
 ```
+
+> **PyPI:** `pip install open-ai-hci` works only after the maintainer has published a release to PyPI (it is switched off until then, see [CONTRIBUTING](CONTRIBUTING.md#releasing)). Until then use a release wheel, `pip install "git+https://github.com/TheOnlyGooseBall/open-ai-hci"`, or a clone.
 
 Requires Python 3.10+, a webcam, and (for OS mouse control) a desktop session. The desktop GUI needs `tkinter`, which ships with Python on Windows and macOS (Debian / Ubuntu: `sudo apt install python3-tk`). LLM routing to Ollama / LM Studio / cloud models needs **no** extra package (standard library only); the built-in offline model needs `.[local-llm]`. See [Troubleshooting](#troubleshooting) for macOS permissions and Linux/Wayland notes.
 
@@ -130,6 +138,29 @@ The `prototype` profile is pinned by a test that replays 600 random frames throu
 ---
 
 ## What's new in v0.4.0
+
+### The Windows executable
+
+Every release carries `open-ai-hci-vX.Y.Z-windows-x64.exe`, built and smoke-tested on a Windows machine by GitHub Actions: one file, no Python, no install.
+
+| You do | You get |
+|---|---|
+| Double-click it | the **desktop control panel** (its console window is hidden) |
+| Run it from a terminal with arguments: `doctor`, `selftest`, `--websocket --ws-token S` ... | the normal **command line** |
+
+Inside: the core, the GUI, the WebSocket bridge, the ONNX runtime (custom gesture models), dwell click, the audit log and the Record button. **Not** inside: the built-in offline LLM (`llama-cpp-python`), voice commands, the *Train Model* button (scikit-learn) and plugins installed with `pip` (the exe cannot see your Python packages). For those, use the pip install. Ollama / LM Studio / cloud LLMs work (they need no extra package).
+
+Things to expect: the file is large (about 150 MB) because MediaPipe is bundled; the **first start takes several seconds** while it unpacks itself; MediaPipe's small model files download once into `~/.cache/open_ai_hci/models` (use the `mediapipe.*_model_path` settings for offline machines); and because the exe is **not code-signed**, Windows SmartScreen may say *Windows protected your PC* (*More info* → *Run anyway*), and some antivirus tools flag any PyInstaller program. If in doubt, build it yourself or use `pip`. The exe is checked on a Windows CI machine (version, selftest, the Record re-launch path, the control panel staying open) but not with a real camera there: run `selftest --hardware` on your own PC.
+
+#### Build the exe yourself
+
+```powershell
+pip install ".[ai,gui]" pyinstaller
+pyinstaller --noconfirm --onefile --name open-ai-hci --collect-all mediapipe --collect-submodules open_ai_hci --collect-submodules websockets --hidden-import pyautogui --hidden-import PIL.ImageTk --hidden-import onnxruntime --exclude-module pkg_resources --exclude-module setuptools --exclude-module sklearn --exclude-module skl2onnx --exclude-module torch tools/exe_entry.py
+dist\open-ai-hci.exe selftest
+```
+
+This is what `.github/workflows/release.yml` runs. `tools/exe_entry.py` is the entry point: no arguments opens the GUI, any arguments run the CLI, and `-m open_ai_hci ...` is accepted because the GUI's Record dialog starts `sys.executable -m open_ai_hci record`.
 
 ### Plugins
 
@@ -238,6 +269,21 @@ Start the bridge with `open-ai-hci run --websocket` (or the GUI's *WebSocket Bri
 
 ---
 
+## Versions and downloads
+
+Each version is a release on the [Releases page](https://github.com/TheOnlyGooseBall/open-ai-hci/releases) (wheel and source; v0.4.0 and later also the Windows exe). The full list of changes is in the [CHANGELOG](CHANGELOG.md).
+
+| Version | What it is | Wheel | Windows `.exe` |
+|---|---|---|---|
+| **0.4.0** | plugins, bridge token / origin check, audit log, dwell click, `selftest`, Windows exe | yes | yes |
+| 0.3.0 | built-in offline LLM, per-app profiles, two-hand gestures, pose / objects, Live Camera View, Unity + browser clients | yes | no |
+| 0.2.0 | the framework proper: right click, pause gesture, smoothing filters, AI plugins, GUI, WebSocket bridge | yes | no |
+| 0.1.0 | the first working touchless-mouse prototype | yes | no |
+
+Upgrading needs no migration: each version only adds features. The one behaviour change in 0.4.0 is that a WebSocket bridge refuses to listen beyond `127.0.0.1` without a token. `open-ai-hci --version` tells you which one you have.
+
+---
+
 ## Events
 
 Subscribe with `hci.on(name, handler)`, as a decorator (`@hci.on("pinch_start")`), with `hci.once(...)`, or to everything with `hci.on("*", handler)` (the per-frame `frame` event is excluded from `"*"`). Payload keys are readable as attributes: `event.x`, `event.get("x")` or `event.data["x"]`. Misspelled built-in names (`"pinch_strat"`) trigger a warning that suggests the right one.
@@ -302,6 +348,17 @@ The desktop GUI writes the same format (`config.yaml`; run it with `open-ai-hci 
 Invalid values are rejected with a readable list of every problem (`cfg.validate()` runs automatically on load). All options are plain dataclasses under `open_ai_hci/config.py`.
 
 **Profiles:** `precise` = One-Euro smoothing + every frame + pinch hysteresis; `fast` = 640×480, lighter smoothing; `accessibility` = steadier cursor, easier pinch (60 px), longer pause hold; `prototype` = exact v0.1.0 behaviour (head-flick right click).
+
+### Settings added in v0.4.0
+
+| Key | Default | Meaning |
+|---|---|---|
+| `plugins.load` / `plugins.options` | `[]` / `{}` | names of installed plugins to enable, and their constructor options |
+| `websocket.token` | `""` (or `OPEN_AI_HCI_WS_TOKEN`) | shared secret clients must present; **required** when `websocket.host` is not a loopback address |
+| `websocket.allowed_origins` | `[]` | browser origins allowed to connect (empty = no check) |
+| `audit.enabled` / `audit.path` / `audit.max_mb` | off / `open-ai-hci-audit.jsonl` / 5 | audit log file and the size at which it rotates (0 = never) |
+| `dwell.enabled` / `dwell_s` / `radius_px` / `button` | off / 1.0 / 30 / `left` | hold still for `dwell_s` inside `radius_px`, then click (`left`, `right` or `double`) |
+| `mouse.click_on_dwell` | on | whether the mouse action performs the dwell click |
 
 ### Smoothing
 
@@ -520,7 +577,10 @@ open_ai_hci/
   recording.py     dataset writer/loader (`open-ai-hci record`)
   training.py      sklearn -> ONNX trainer (`open-ai-hci train`)
 integrations/      unity/OpenAIHCIReceiver.cs · web/open-ai-hci.js + demo.html
-tools/  examples/  tests/
+tools/             record / train wrappers · exe_entry.py (entry point of the Windows exe)
+examples/  tests/
+.github/workflows/ tests.yml (Linux, Windows, macOS) · release.yml (wheel, exe, GitHub release)
+CHANGELOG.md  CONTRIBUTING.md
 ```
 
 ## Testing
@@ -530,7 +590,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite needs no camera, display or model downloads: detectors and PyAutoGUI are replaced by scripted fakes, and the MediaPipe Tasks adapters run against the real installed MediaPipe classes. It covers the rule math (including the prototype-equivalence replay), event bus, smoothing filters, config, the engine loop on synthetic video, actions, the WebSocket server with a real client, the AI plugins (including a real ONNX round trip and a training run), the LLM router against mocked HTTP and a real local test server (the built-in model against a mocked `llama_cpp`, so CI needs no model or compiler), per-app profiles, two-hand gestures, the object / pose sensors, the browser client against the real bridge (through Node),  the voice processor, and the HUD. The tkinter tests drive the real window and skip themselves when there is no display (on Linux CI: `xvfb-run pytest`). GitHub Actions runs the suite on Linux, Windows and macOS, plus `open-ai-hci selftest`. Run `open-ai-hci selftest --hardware` on your own machine to check the parts CI cannot: the real camera and MediaPipe.
+The suite blocks real internet access (a test that tries to download a model fails instead of hanging) and every test has a timeout. It needs no camera, display or model downloads: detectors and PyAutoGUI are replaced by scripted fakes, and the MediaPipe Tasks adapters run against the real installed MediaPipe classes. It covers the rule math (including the prototype-equivalence replay), event bus, smoothing filters, config, the engine loop on synthetic video, actions, the WebSocket server with a real client, the AI plugins (including a real ONNX round trip and a training run), the LLM router against mocked HTTP and a real local test server (the built-in model against a mocked `llama_cpp`, so CI needs no model or compiler), per-app profiles, plugins, dwell click, the audit log, the WebSocket token and origin check, the exe entry point, two-hand gestures, the object / pose sensors, the browser client against the real bridge (through Node),  the voice processor, and the HUD. The tkinter tests drive the real window and skip themselves when there is no display (on Linux CI: `xvfb-run pytest`). GitHub Actions runs the suite on Linux, Windows and macOS, plus `open-ai-hci selftest`. Run `open-ai-hci selftest --hardware` on your own machine to check the parts CI cannot: the real camera and MediaPipe.
 
 ## Troubleshooting
 
@@ -548,6 +608,11 @@ The suite needs no camera, display or model downloads: detectors and PyAutoGUI a
 - **Built-in LLM says `llama-cpp-python` is missing**: `pip install -e ".[local-llm]"` (needs a prebuilt wheel or a C/C++ compiler). If the model cannot be downloaded (offline, proxy), download the `.gguf` shown in the message manually and set `llm.model_path`.
 - **Objects / pose do not appear**: their small models download on first use; a failure (no network) is listed in the GUI's Engine tab. Point `mediapipe.object_model_path` / `pose_model_path` at local files for offline use.
 - **Per-app profiles do nothing on Linux**: they need X11 with `xdotool` or `xprop`; Wayland hides the focused window.
+- **Windows says "Windows protected your PC" when starting the `.exe`**: it is not code-signed. *More info* → *Run anyway*, or build it yourself ([Build the exe yourself](#build-the-exe-yourself)), or use `pip`.
+- **The `.exe` seems to do nothing for several seconds**: it is unpacking itself (one file, about 150 MB); the control panel appears afterwards. A double-click shows no messages, so run it from a terminal (`open-ai-hci-vX.Y.Z-windows-x64.exe doctor`) to see them.
+- **A feature is missing in the `.exe`** (offline LLM, voice, Train Model, a pip-installed plugin): the exe does not include those extras; install with `pip` instead.
+- **A WebSocket client is closed immediately (code 1008)**: the bridge has a token and the client did not send it, or the page's origin is not in `websocket.allowed_origins`. Connect to `ws://127.0.0.1:8765/?token=SECRET`. Starting a bridge on `0.0.0.0` without a token is refused on purpose.
+- **`--plugin NAME` says the plugin is not found**: `open-ai-hci plugins` lists what is installed in *this* Python environment; install the plugin there first.
 - **`open-ai-hci gui` says tkinter is missing**: reinstall Python with *tcl/tk* (python.org installer) or `sudo apt install python3-tk`.
 
 ## Contributing

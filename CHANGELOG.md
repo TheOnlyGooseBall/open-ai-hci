@@ -24,7 +24,14 @@ change is listed under **Changed**).
   WebSocket token, plugins). `--hardware` additionally opens the real camera, loads the real MediaPipe models and reports
   per-frame latency.
 - GUI: Dwell click and Audit log check boxes, a dwell-time slider and a bridge access-token field.
-- Release automation: `.github/workflows/release.yml` builds, checks and publishes to PyPI (trusted publishing) when a `v*` tag is pushed.
+- **Windows executable.** `open-ai-hci-vX.Y.Z-windows-x64.exe` (PyInstaller, one file, no Python needed): double-click for the
+  control panel, or run it from a terminal for the command line. Built and smoke-tested on Windows by CI. It leaves out the
+  offline LLM, voice, the Train button and pip-installed plugins, and it is not code-signed (SmartScreen may warn).
+  Build it yourself with the command in the README.
+- Release automation: `.github/workflows/release.yml` builds the wheel, sdist and exe, creates the GitHub release with notes
+  taken from this file, and (opt-in, repository variable `PUBLISH_TO_PYPI=true`) publishes to PyPI with trusted publishing,
+  when a `v*` tag is pushed.
+- The test suite blocks real internet access and has per-test timeouts; CI also runs `selftest` on Linux, Windows and macOS.
 
 ### Changed
 - `WebSocketBridge` and the config validation **refuse to listen on a non-loopback address without a token**. Loopback behaviour

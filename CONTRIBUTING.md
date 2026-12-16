@@ -194,4 +194,12 @@ Users enable it by name (`open-ai-hci --plugin beep`, `plugins.load: [beep]`, or
 
 1. Move the `Unreleased` notes into a new `## [x.y.z]` section of `CHANGELOG.md` and set `open_ai_hci/_version.py`.
 2. Make sure CI is green (`pytest`, `ruff check open_ai_hci tests examples tools`, `open-ai-hci selftest`) and, on a machine with a camera, run `open-ai-hci selftest --hardware`.
-3. Merge to `main`, then `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` checks that the tag matches `_version.py` and the changelog, builds, smoke-tests the wheel, publishes to PyPI (trusted publishing: add this repository as a publisher on PyPI once, workflow `release.yml`, environment `pypi`) and creates the GitHub release.
+3. Merge to `main`, then `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` then:
+   - checks that the tag matches `_version.py` and has a `CHANGELOG.md` section, builds the wheel and sdist and smoke-tests the wheel in a clean environment;
+   - builds `open-ai-hci.exe` on Windows (PyInstaller, `tools/exe_entry.py`) and smoke-tests it (`--version`, `selftest`, the Record re-launch path, the control panel stays open for 20 s);
+   - creates the GitHub release with the CHANGELOG section as notes and attaches the wheel, sdist and `open-ai-hci-vX.Y.Z-windows-x64.exe`;
+   - publishes to PyPI **only if** the repository variable `PUBLISH_TO_PYPI` is `true` (set it under *Settings → Secrets and variables → Actions → Variables*, after adding this repository once as a trusted publisher on PyPI: workflow `release.yml`, environment `pypi`).
+
+   The workflow also runs its build and exe jobs (publishing nothing) on pull requests that touch `tools/exe_entry.py`, `pyproject.toml` or the workflow itself, so packaging breakage shows up before a tag.
+4. A release you created by hand in the GitHub web page is fine: when the tag workflow finds an existing release it uploads the wheel, sdist and exe into it (`--clobber`) instead of creating a new one. The *Run workflow* button only builds (the files appear as workflow artifacts); it never publishes. Versions that predate `release.yml` (v0.1.0 to v0.3.0) have no automation: attach their wheels by hand.
+5. Never attach local-only notes or build folders to a release: assets are the wheel, sdist and exe only.
