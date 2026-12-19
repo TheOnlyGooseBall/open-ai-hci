@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open-ai-hci air drawing</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a20; --line:#2a2f38; --text:#e8ebf0; --muted:#8b93a1; --ok:#4cd964; --bad:#ff5d5d; --accent:#3b9bff; --board:#12151a; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f4f5f7; --panel:#ffffff; --line:#d8dce3; --text:#1b1f27; --muted:#5d6675; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:16px; }
+  h1 { font-size:20px; margin:4px 0 12px; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:center; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:10px; }
+  .bar label { display:inline-flex; gap:6px; align-items:center; }
+  input[type=text], input[type=password] { background:transparent; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 8px; width:200px; font:inherit; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:6px 14px; cursor:pointer; font:inherit; }
+  button.quiet { background:transparent; color:var(--text); border:1px solid var(--line); }
+  button:focus-visible, input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .dot { width:11px; height:11px; border-radius:50%; background:var(--bad); display:inline-block; margin-right:6px; }
+  .dot.on { background:var(--ok); }
+  .swatches { display:inline-flex; gap:6px; }
+  .swatch { width:26px; height:26px; border-radius:50%; border:2px solid var(--line); padding:0; background:var(--c); }
+  .swatch[aria-pressed="true"] { border-color:var(--text); box-shadow:0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+  .stage { position:relative; background:var(--board); border:1px solid var(--line); border-radius:10px; overflow:hidden; aspect-ratio:16/9; touch-action:none; }
+  canvas { width:100%; height:100%; display:block; }
+  .hint { position:absolute; left:0; right:0; bottom:0; padding:10px 14px; color:#9aa3b2; font-size:13px; pointer-events:none; text-align:center; }
+  .hint code { color:#cdd5e2; }
+  .small { color:var(--muted); font-size:13px; margin-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>open-ai-hci &middot; air drawing</h1>
+  <div class="bar">
+    <span role="status" aria-live="polite"><span id="dot" class="dot"></span><span id="status">disconnected</span></span>
+    <input id="url" type="text" value="ws://127.0.0.1:8765" aria-label="WebSocket URL">
+    <input id="token" type="password" placeholder="token (if set)" aria-label="Bridge token">
+    <button id="connect">Connect</button>
+  </div>
+  <div class="bar">
+    <span class="swatches" id="swatches" role="group" aria-label="Pen colour"></span>
+    <label>Pen size <input id="size" type="range" min="2" max="40" value="8"></label>
+    <button id="undo" class="quiet" type="button">Undo</button>
+    <button id="clear" class="quiet" type="button">Clear</button>
+    <button id="save" class="quiet" type="button">Save PNG</button>
+  </div>
+  <div class="stage">
+    <canvas id="cv" width="1280" height="720" aria-label="Drawing board"></canvas>
+    <div class="hint" id="hint">Start the bridge, then press Connect: <code>open-ai-hci run --websocket --no-mouse</code>. Pinch to draw, right-click gesture to undo. You can also draw with the mouse.</div>
+  </div>
+  <p class="small">Pen position is the point between your thumb and index finger. Ctrl+Z undoes. The page talks only to the bridge you point it at (default: this computer).</p>
+</main>
+<script src="open-ai-hci.js"></script>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var cv = $("cv"), g = cv.getContext("2d"), W = cv.width, H = cv.height;
+  var COLORS = ["#ffffff", "#ffd60a", "#32d4f5", "#4cd964", "#ff4fa3", "#ff9f0a"];
+  var state = {
+    strokes: [], current: null, color: COLORS[0], size: 8,
+    pen: null,            // smoothed {x, y} of the hand, or null when no hand is visible
+    down: false,          // the pinch is closed
+    connected: false, handSeen: false, lastFrameAt: 0, mouseDown: false
+  };
+  var hci = null;
+
+  // ---------------------------------------------------------------- drawing
+  function drawStroke(s) {
+    if (!s.points.length) return;
+    g.strokeStyle = s.color; g.fillStyle = s.color; g.lineWidth = s.size; g.lineCap = "round"; g.lineJoin = "round";
+    if (s.points.length === 1) { g.beginPath(); g.arc(s.points[0][0], s.points[0][1], s.size / 2, 0, 6.2832); g.fill(); return; }
+    g.beginPath(); g.moveTo(s.points[0][0], s.points[0][1]);
+    for (var i = 1; i < s.points.length; i++) g.lineTo(s.points[i][0], s.points[i][1]);
+    g.stroke();
+  }
+  function render() {
+    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--board").trim() || "#12151a";
+    g.fillRect(0, 0, W, H);
+    state.strokes.forEach(drawStroke);
+    if (state.current) drawStroke(state.current);
+    if (state.pen) {  // pen cursor: hollow ring while hovering, filled while drawing
+      g.lineWidth = 2; g.strokeStyle = state.color; g.fillStyle = state.color;
+      g.beginPath(); g.arc(state.pen.x, state.pen.y, Math.max(6, state.size / 2 + 3), 0, 6.2832);
+      if (state.down) g.fill(); else g.stroke();
+    }
+  }
+  function startStroke(x, y) {
+    state.current = { color: state.color, size: state.size, points: [[x, y]] };
+  }
+  function extendStroke(x, y) {
+    var p = state.current.points, last = p[p.length - 1];
+    if (Math.hypot(x - last[0], y - last[1]) >= 1.5) p.push([x, y]);
+  }
+  function endStroke() {
+    if (state.current) { state.strokes.push(state.current); state.current = null; }
+  }
+  function undo() { endStroke(); state.strokes.pop(); render(); }
+  function clearAll() { state.current = null; state.strokes = []; render(); }
+
+  // ---------------------------------------------------------------- the hand
+  function onFrame(f) {
+    state.lastFrameAt = Date.now();
+    var hand = f.hands && f.hands[0];
+    if (!hand || f.paused) {            // hand lost or control paused: lift the pen
+      state.handSeen = false; state.pen = null; state.down = false; endStroke(); render(); return;
+    }
+    state.handSeen = true;
+    var a = hand.landmarks[4], b = hand.landmarks[8];                    // thumb tip, index tip (normalised 0..1)
+    var x = (a[0] + b[0]) / 2 * W, y = (a[1] + b[1]) / 2 * H;           // pinch point
+    var k = 0.55;                                                        // light smoothing
+    state.pen = state.pen ? { x: state.pen.x + (x - state.pen.x) * k, y: state.pen.y + (y - state.pen.y) * k } : { x: x, y: y };
+    var pinching = f.pinch === "HOLDING CLICK";
+    if (pinching && !state.down) { state.pen = { x: x, y: y }; startStroke(x, y); }   // snap to the hand so the line starts where you pinched
+    else if (pinching && state.current) extendStroke(state.pen.x, state.pen.y);
+    else if (!pinching && state.down) endStroke();
+    state.down = pinching;
+    render();
+  }
+
+  // ---------------------------------------------------------------- mouse / touch fallback (no camera needed)
+  function canvasXY(e) {
+    var r = cv.getBoundingClientRect();
+    return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
+  }
+  cv.addEventListener("pointerdown", function (e) {
+    if (state.handSeen && Date.now() - state.lastFrameAt < 800) return;   // a live hand wins over the mouse
+    state.mouseDown = true; cv.setPointerCapture(e.pointerId);
+    var p = canvasXY(e); startStroke(p[0], p[1]); render();
+  });
+  cv.addEventListener("pointermove", function (e) {
+    if (!state.mouseDown) return;
+    var p = canvasXY(e); extendStroke(p[0], p[1]); render();
+  });
+  function pointerEnd() { if (state.mouseDown) { state.mouseDown = false; endStroke(); render(); } }
+  cv.addEventListener("pointerup", pointerEnd);
+  cv.addEventListener("pointercancel", pointerEnd);
+
+  // ---------------------------------------------------------------- controls
+  function setColor(c) {
+    state.color = c;
+    Array.prototype.forEach.call($("swatches").children, function (b) { b.setAttribute("aria-pressed", String(b.dataset.c === c)); });
+    render();
+  }
+  COLORS.forEach(function (c) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "swatch"; b.dataset.c = c; b.style.setProperty("--c", c); b.setAttribute("aria-label", "Pen colour " + c);
+    b.addEventListener("click", function () { setColor(c); });
+    $("swatches").appendChild(b);
+  });
+  setColor(COLORS[0]);
+  $("size").addEventListener("input", function () { state.size = +this.value; render(); });
+  function setSize(v) { state.size = Math.max(2, Math.min(40, v)); $("size").value = state.size; }
+  $("undo").addEventListener("click", undo);
+  $("clear").addEventListener("click", clearAll);
+  $("save").addEventListener("click", function () {
+    var a = document.createElement("a"); a.href = cv.toDataURL("image/png"); a.download = "air-drawing.png"; a.click();
+  });
+  document.addEventListener("keydown", function (e) { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); } });
+
+  // ---------------------------------------------------------------- the bridge
+  function status(on, text) { $("dot").className = "dot" + (on ? " on" : ""); $("status").textContent = text; state.connected = on; }
+  function connect() {
+    if (hci) hci.close();
+    var token = $("token").value.trim();
+    hci = new OpenAIHCI($("url").value.trim(), token ? { token: token } : {});
+    hci.onStatus(function (s, detail) {
+      if (s === "connected") { status(true, "connected"); $("hint").style.display = "none"; }
+      else if (s === "disconnected") status(false, "disconnected (retrying)");
+      else status(false, "error: " + detail);
+    });
+    hci.onFrame(onFrame);
+    hci.on("right_click", function () { undo(); });            // right-click gesture = undo
+    hci.on("zoom_in", function () { setSize(state.size + 2); });   // two-hand zoom = pen size
+    hci.on("zoom_out", function () { setSize(state.size - 2); });
+    hci.connect();
+  }
+  $("connect").addEventListener("click", connect);
+
+  // ?url=ws://host:port and ?token=... pre-fill the form; ?autoconnect=1 connects at once
+  var q = new URLSearchParams(location.search);
+  if (q.get("url")) $("url").value = q.get("url");
+  if (q.get("token")) $("token").value = q.get("token");
+  if (q.get("autoconnect") === "1") connect();
+  window.airDraw = { state: state, undo: undo, clear: clearAll };   // for tests and curious people
+  render();
+})();
+</script>
+</body>
+</html>

@@ -112,7 +112,7 @@ Tips for **deterministic rules**: put the math in small pure functions (see `pin
 
 Neural classifiers are processors that live in `processors/ai/`:
 
-- **A trained gesture model** needs no code: record data with `tools/record_gestures.py`, train, export to ONNX, load it with `ONNXGestureClassifier` (see the README walk-through). Share useful models with their `.labels.json` and a note on the training data.
+- **A trained gesture model** needs no code: record data with `tools/record_gestures.py`, train, export to ONNX, load it with `ONNXGestureClassifier` (see [docs/ai-plugins.md](docs/ai-plugins.md)). Share useful models with their `.labels.json` and a note on the training data.
 - **A new model type** (TorchScript, TFLite, a cloud API...) should mirror `ONNXGestureClassifier`: lazy `require(...)` in `setup()`, a `session=`-style injection point for tests, debouncing (`stable_frames`), a `min_confidence`, graceful degradation with an install hint, and events named `gesture` / `gesture_<label>` / `gesture_end` so existing bindings keep working.
 - Use `open_ai_hci.features.landmarks_to_features` for inputs so training and inference stay identical.
 - Add a new optional extra to `pyproject.toml` if it needs a new dependency.
@@ -170,7 +170,7 @@ These three snippets are executed by `tests/test_extending.py`, so they stay cor
 
 ## Pull requests
 
-- Small and focused, with tests and docs (README table, docstrings) for anything user-visible.
+- Small and focused, with tests and docs (docs and README, docstrings) for anything user-visible.
 - Describe how you tested on real hardware if the change touches tracking, the mouse or the HUD (OS, camera, MediaPipe version).
 - Keep the diff free of unrelated reformatting; run `ruff check` first.
 
