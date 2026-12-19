@@ -1,0 +1,22 @@
+# Troubleshooting
+
+- **`python -m open_ai_hci doctor`** reports what is missing.
+- **Camera does not open**: try `camera.source = 1`; close other apps using it; on Windows try `camera.backend = cv2.CAP_DSHOW`.
+- **macOS**: grant your terminal *Camera* and *Accessibility* permission (System Settings → Privacy & Security), or the cursor will not move. Drags use drag events automatically.
+- **Linux**: PyAutoGUI needs X11 (on Wayland, run the app under XWayland or use `--no-mouse` and the WebSocket / keyboard actions).
+- **`cv2.imshow` errors**: you probably have `opencv-python-headless` installed alongside `opencv-python`; keep only `opencv-python` for the HUD.
+- **MediaPipe versions**: releases that still ship `mp.solutions` use it (matching the prototype). Newer releases dropped it, and the framework switches to the MediaPipe Tasks API, which downloads up to three small `.task` model files (hand, face, and pose if enabled) once into `~/.cache/open_ai_hci/models` (override with `MediaPipeConfig.model_dir`, or point `hand_model_path` / `face_model_path` / `pose_model_path` at local files for offline use). Landmark topology is identical; tracking can differ slightly between the two.
+- **Jittery cursor**: use `HCIConfig.from_profile("precise")`, or lower `smoothing.alpha` (EMA) / `smoothing.one_euro_min_cutoff` (One-Euro).
+- **Accidental clicks**: lower `hand.pinch_threshold_px`, or add `hand.pinch_release_margin_px` hysteresis.
+- **Right click fires when you pinch left (or the other way round)**: lower `hand.right_pinch_threshold_px`; the closer finger already wins, but a loose hand can bring both close to the thumb.
+- **Control pauses by itself**: raise `hand.pause_hold_s`, switch to `hand.pause_gesture = "fist"`, or turn it off with `"none"`.
+- **LLM Test Connection fails**: Ollama and LM Studio must be running (`ollama serve`; LM Studio's *Local Server* tab) and the model name must be one they have loaded. Cloud providers need their key; a key typed into the GUI is used for that session only.
+- **Built-in LLM says `llama-cpp-python` is missing**: `pip install -e ".[local-llm]"` (needs a prebuilt wheel or a C/C++ compiler). If the model cannot be downloaded (offline, proxy), download the `.gguf` shown in the message manually and set `llm.model_path`.
+- **Objects / pose do not appear**: their small models download on first use; a failure (no network) is listed in the GUI's Engine tab. Point `mediapipe.object_model_path` / `pose_model_path` at local files for offline use.
+- **Per-app profiles do nothing on Linux**: they need X11 with `xdotool` or `xprop`; Wayland hides the focused window.
+- **Windows says "Windows protected your PC" when starting the `.exe`**: it is not code-signed. *More info* → *Run anyway*, or build it yourself ([Build the exe yourself](windows-exe.md#build-the-exe-yourself)), or use `pip`.
+- **The `.exe` seems to do nothing for several seconds**: it is unpacking itself (one file, about 150 MB); the control panel appears afterwards. A double-click shows no messages, so run it from a terminal (`open-ai-hci-vX.Y.Z-windows-x64.exe doctor`) to see them.
+- **A feature is missing in the `.exe`** (offline LLM, voice, Train Model, a pip-installed plugin): the exe does not include those extras; install with `pip` instead.
+- **A WebSocket client is closed immediately (code 1008)**: the bridge has a token and the client did not send it, or the page's origin is not in `websocket.allowed_origins`. Connect to `ws://127.0.0.1:8765/?token=SECRET`. Starting a bridge on `0.0.0.0` without a token is refused on purpose.
+- **`--plugin NAME` says the plugin is not found**: `open-ai-hci plugins` lists what is installed in *this* Python environment; install the plugin there first.
+- **`open-ai-hci gui` says tkinter is missing**: reinstall Python with *tcl/tk* (python.org installer) or `sudo apt install python3-tk`.
