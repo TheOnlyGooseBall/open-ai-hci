@@ -4,6 +4,14 @@ All notable changes to open-ai-hci. The format follows [Keep a Changelog](https:
 project uses [semantic versioning](https://semver.org/) (while below 1.0, a minor version may change behaviour; each such
 change is listed under **Changed**).
 
+## [Unreleased]
+
+### Added
+- **Air drawing demo** (`integrations/web/air-draw.html`): draw in the browser by pinching, with undo, colours, pen size and PNG export. Needs no install beyond the WebSocket bridge, and also works with a mouse.
+
+### Changed
+- The README is now a short landing page; the detailed guides moved to `docs/`.
+
 ## [0.4.0]
 
 ### Added
@@ -27,7 +35,7 @@ change is listed under **Changed**).
 - **Windows executable.** `open-ai-hci-vX.Y.Z-windows-x64.exe` (PyInstaller, one file, no Python needed): double-click for the
   control panel, or run it from a terminal for the command line. Built and smoke-tested on Windows by CI. It leaves out the
   offline LLM, voice, the Train button and pip-installed plugins, and it is not code-signed (SmartScreen may warn).
-  Build it yourself with the command in the README.
+  Build it yourself with the command in `docs/windows-exe.md`.
 - Release automation: `.github/workflows/release.yml` builds the wheel, sdist and exe, creates the GitHub release with notes
   taken from this file, and (opt-in, repository variable `PUBLISH_TO_PYPI=true`) publishes to PyPI with trusted publishing,
   when a `v*` tag is pushed.
